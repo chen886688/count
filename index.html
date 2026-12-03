@@ -180,16 +180,15 @@ function today() {
   return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
 }
 function freshState() {
-  var slots = {}, at = {};
-  ACCOUNTS.forEach(function (n) { slots[n] = [false, false]; at[n] = 0; });
-  return { date: today(), updatedAt: Date.now(), slots: slots, at: at };
+  var slots = {};
+  ACCOUNTS.forEach(function (n) { slots[n] = [false, false]; });
+  return { date: today(), updatedAt: Date.now(), slots: slots };
 }
 function normalize(s) {
-  var out = { date: (s && s.date) || today(), updatedAt: (s && s.updatedAt) || 0, slots: {}, at: {} };
+  var out = { date: (s && s.date) || today(), updatedAt: (s && s.updatedAt) || 0, slots: {} };
   ACCOUNTS.forEach(function (n) {
     var v = (s && s.slots && s.slots[n]) || [false, false];
     out.slots[n] = [!!v[0], !!v[1]];
-    out.at[n] = (s && s.at && s.at[n]) || 0;
   });
   return out;
 }
@@ -322,7 +321,7 @@ function toggle(name, idx) {
   var v = state.slots[name];
   v[idx] = !v[idx];
   state.updatedAt = Date.now();
-  state.at[name] = state.updatedAt;
+  localDirty = true;
   pendingNames[name] = v.slice();
   saveLocal();
   render();
@@ -341,13 +340,12 @@ function resetAll(ask) {
 }
 function doReset() {
   hideMask("maskConfirm");
-  var now = Date.now();
   ACCOUNTS.forEach(function (n) {
     state.slots[n] = [false, false];
-    state.at[n] = now;
     pendingNames[n] = [false, false];
   });
-  state.updatedAt = now;
+  state.updatedAt = Date.now();
+  localDirty = true;
   saveLocal();
   render();
   schedulePush();
@@ -422,12 +420,11 @@ async function pushRemoteState(s) {
   return { ok: true };
 }
 
-/* ================= 同步流程（按账号合并，避免互相覆盖） ================= */
-function tsOf(s, n) { return (s && s.at && s.at[n]) || 0; }
+/* ================= 同步流程：最后一次写入的完整快照为准 ================= */
+var localDirty = false;  // 本机有还没推上去的改动
 
 function sameSlots(a, b) {
-  if (!a || !b) return false;
-  if (a.date !== b.date) return false;
+  if (!a || !b || a.date !== b.date) return false;
   for (var i = 0; i < ACCOUNTS.length; i++) {
     var n = ACCOUNTS[i];
     if (!!a.slots[n][0] !== !!b.slots[n][0] || !!a.slots[n][1] !== !!b.slots[n][1]) return false;
@@ -435,19 +432,15 @@ function sameSlots(a, b) {
   return true;
 }
 
-function mergeStates(local, remote) {
-  if (!remote) return local;
-  if (!local) return remote;
-  var out = {
-    date: (local.date > remote.date ? local.date : remote.date),
-    updatedAt: Math.max(local.updatedAt || 0, remote.updatedAt || 0),
-    slots: {}, at: {}
-  };
+// 以云端最新快照为底，只把本机刚动过的账号覆盖上去
+function buildFrom(base, fallback) {
+  var out = { date: today(), updatedAt: Math.max(Date.now(), ((base && base.updatedAt) || 0) + 1), slots: {} };
   ACCOUNTS.forEach(function (n) {
-    var lt = tsOf(local, n), rt = tsOf(remote, n);
-    var src = rt > lt ? remote : local;
+    var src = base ? base : fallback;
     out.slots[n] = src.slots[n].slice();
-    out.at[n] = Math.max(lt, rt);
+  });
+  Object.keys(pendingNames).forEach(function (n) {
+    out.slots[n] = pendingNames[n].slice();
   });
   return out;
 }
@@ -461,50 +454,54 @@ async function syncOnce() {
   if (!hasCloud() || syncing) return;
   syncing = true; renderStatus();
   try {
-    // 跨天：本机先回到今天的全可用
     if (state.date !== today()) {
       state = freshState();
-      ACCOUNTS.forEach(function (n) { state.at[n] = Date.now(); });
+      localDirty = true;
+      ACCOUNTS.forEach(function (n) { pendingNames[n] = [false, false]; });
       saveLocal(); render();
     }
 
     var pulled = await pullRemote();
     sha = pulled.sha;
-    var remote = pulled.remote;
+    var remote = pulled.remote && pulled.remote.date === today() ? pulled.remote : null;
 
     if (!cfg.token) {
-      // 只读模式：直接采用云端
-      if (remote && remote.date === today() && !sameSlots(state, remote)) {
+      // 只读模式
+      if (remote && !localDirty && (remote.updatedAt > state.updatedAt || !sameSlots(remote, state))) {
         state = remote; saveLocal(); render();
       }
       syncErr = null; lastSyncAt = new Date();
       return;
     }
 
-    // 云端还是昨天的数据 → 视为空，用今天的覆盖
-    if (remote && remote.date !== today()) remote = null;
-
-    var merged = mergeStates(state, remote);
-    if (!sameSlots(merged, state) || merged.date !== state.date) {
-      state = merged; saveLocal(); render();
-    }
-
-    if (!remote || !sameSlots(merged, remote)) {
-      var res = await pushRemoteState(merged);
+    if (localDirty) {
+      var out = buildFrom(remote, state);
+      var res = await pushRemoteState(out);
       if (!res.ok && res.reason === "conflict") {
         var p2 = await pullRemote();
         sha = p2.sha;
         var r2 = p2.remote && p2.remote.date === today() ? p2.remote : null;
-        var m2 = mergeStates(state, r2);
-        state = m2; saveLocal(); render();
-        var again = await pushRemoteState(m2);
-        if (!again.ok && again.reason !== "noToken") throw new Error("写入冲突");
-      } else if (!res.ok && res.reason !== "noToken") {
+        out = buildFrom(r2, state);
+        var again = await pushRemoteState(out);
+        if (!again.ok) throw new Error("写入冲突，请再点一次");
+      } else if (!res.ok) {
         throw new Error("写入失败");
       }
+      state = out;
+      localDirty = false;
+      pendingNames = {};
+      saveLocal(); render();
+    } else if (remote) {
+      if (remote.updatedAt > state.updatedAt || !sameSlots(remote, state)) {
+        state = remote; saveLocal(); render();
+      } else if (state.updatedAt > remote.updatedAt) {
+        await pushRemoteState(state);
+      }
+    } else {
+      // 云端没有今天的文件（空仓库 / 还是昨天的）
+      await pushRemoteState(state);
     }
 
-    pendingNames = {};
     syncErr = null;
     lastSyncAt = new Date();
   } catch (e) {
