@@ -149,6 +149,7 @@
       <input id="fToken" type="password" placeholder="github_pat_... 或 ghp_..." autocomplete="off" spellcheck="false">
     </div>
     <p class="msg" id="cfgMsg"></p>
+    <p class="msg" id="diagMsg" style="color:#4b525c;white-space:pre-line;line-height:1.7"></p>
     <div class="panel-btns">
       <button class="btn" id="btnCfgClear">清空</button>
       <button class="btn" id="btnCfgSave">保存并同步</button>
@@ -182,10 +183,10 @@ function today() {
 function freshState() {
   var slots = {};
   ACCOUNTS.forEach(function (n) { slots[n] = [false, false]; });
-  return { date: today(), updatedAt: Date.now(), slots: slots };
+  return { date: today(), updatedAt: Date.now(), rev: 0, slots: slots };
 }
 function normalize(s) {
-  var out = { date: (s && s.date) || today(), updatedAt: (s && s.updatedAt) || 0, slots: {} };
+  var out = { date: (s && s.date) || today(), updatedAt: (s && s.updatedAt) || 0, rev: (s && s.rev) || 0, slots: {} };
   ACCOUNTS.forEach(function (n) {
     var v = (s && s.slots && s.slots[n]) || [false, false];
     out.slots[n] = [!!v[0], !!v[1]];
@@ -401,7 +402,7 @@ async function pullRemote() {
 async function pushRemoteState(s) {
   if (!cfg.token) return { ok: false, reason: "noToken" };
   var body = {
-    message: "更新额度 " + s.date + " " + new Date().toLocaleTimeString("zh-CN", { hour12: false }),
+    message: "额度 " + s.date + " rev" + s.rev + " " + new Date().toLocaleTimeString("zh-CN", { hour12: false }),
     content: b64encode(JSON.stringify(s, null, 2)),
     branch: cfg.branch
   };
@@ -420,7 +421,7 @@ async function pushRemoteState(s) {
   return { ok: true };
 }
 
-/* ================= 同步流程：最后一次写入的完整快照为准 ================= */
+/* ================= 同步流程：仓库里那份文件就是唯一真相 ================= */
 var localDirty = false;  // 本机有还没推上去的改动
 
 function sameSlots(a, b) {
@@ -432,22 +433,23 @@ function sameSlots(a, b) {
   return true;
 }
 
-// 以云端最新快照为底，只把本机刚动过的账号覆盖上去
+// 以仓库最新快照为底，只把本机刚动过的账号覆盖上去，rev 加一
 function buildFrom(base, fallback) {
-  var out = { date: today(), updatedAt: Math.max(Date.now(), ((base && base.updatedAt) || 0) + 1), slots: {} };
-  ACCOUNTS.forEach(function (n) {
-    var src = base ? base : fallback;
-    out.slots[n] = src.slots[n].slice();
-  });
-  Object.keys(pendingNames).forEach(function (n) {
-    out.slots[n] = pendingNames[n].slice();
-  });
+  var src = base ? base : fallback;
+  var out = {
+    date: today(),
+    updatedAt: Date.now(),
+    rev: ((base && base.rev) || 0) + 1,
+    slots: {}
+  };
+  ACCOUNTS.forEach(function (n) { out.slots[n] = src.slots[n].slice(); });
+  Object.keys(pendingNames).forEach(function (n) { out.slots[n] = pendingNames[n].slice(); });
   return out;
 }
 
 function schedulePush() {
   if (pushTimer) clearTimeout(pushTimer);
-  pushTimer = setTimeout(function () { pushTimer = null; syncOnce(); }, 700);
+  pushTimer = setTimeout(function () { pushTimer = null; syncOnce(); }, 600);
 }
 
 async function syncOnce() {
@@ -465,16 +467,7 @@ async function syncOnce() {
     sha = pulled.sha;
     var remote = pulled.remote && pulled.remote.date === today() ? pulled.remote : null;
 
-    if (!cfg.token) {
-      // 只读模式
-      if (remote && !localDirty && (remote.updatedAt > state.updatedAt || !sameSlots(remote, state))) {
-        state = remote; saveLocal(); render();
-      }
-      syncErr = null; lastSyncAt = new Date();
-      return;
-    }
-
-    if (localDirty) {
+    if (localDirty && cfg.token) {
       var out = buildFrom(remote, state);
       var res = await pushRemoteState(out);
       if (!res.ok && res.reason === "conflict") {
@@ -491,15 +484,21 @@ async function syncOnce() {
       localDirty = false;
       pendingNames = {};
       saveLocal(); render();
+    } else if (localDirty && !cfg.token) {
+      // 没有 Token：改动只留本机
     } else if (remote) {
-      if (remote.updatedAt > state.updatedAt || !sameSlots(remote, state)) {
+      // 无本机改动：无条件采用仓库里那份，两边必然一致
+      if (!sameSlots(remote, state) || remote.rev !== state.rev) {
         state = remote; saveLocal(); render();
-      } else if (state.updatedAt > remote.updatedAt) {
-        await pushRemoteState(state);
       }
     } else {
-      // 云端没有今天的文件（空仓库 / 还是昨天的）
-      await pushRemoteState(state);
+      // 仓库里还没有今天的文件（空仓库或还停在昨天）
+      var fresh = state;
+      fresh.rev = (fresh.rev || 0) + 1;
+      fresh.date = today();
+      fresh.updatedAt = Date.now();
+      if (cfg.token) await pushRemoteState(fresh);
+      if (fresh.rev) { state = fresh; saveLocal(); render(); }
     }
 
     syncErr = null;
@@ -509,6 +508,27 @@ async function syncOnce() {
   } finally {
     syncing = false;
     renderStatus();
+  }
+}
+
+// 设置面板里的诊断信息
+async function diagFill() {
+  var el = document.getElementById("diagMsg");
+  if (!el) return;
+  if (!hasCloud()) { el.textContent = "还没配置仓库"; return; }
+  el.textContent = "读取中…";
+  try {
+    var p = await pullRemote();
+    var r = p.remote;
+    el.textContent =
+      "本机 rev：" + (state.rev || 0) + "　云端 rev：" + (r ? r.rev : "文件不存在") +
+      "\n云端更新时间：" + (r ? new Date(r.updatedAt).toLocaleString("zh-CN") : "-") +
+      "\n云端 sha：" + (p.sha ? p.sha.slice(0, 7) : "无") +
+      "\n本机未推送：" + (localDirty ? "有" : "无") +
+      "\n最后错误：" + (syncErr || "无") +
+      "\n云端数据：" + (r ? JSON.stringify(r.slots) : "-");
+  } catch (e) {
+    el.textContent = "诊断失败：" + (e.message || "未知");
   }
 }
 
@@ -538,6 +558,7 @@ function openSettings() {
   document.getElementById("fToken").value = cfg.token || "";
   document.getElementById("cfgMsg").textContent = "";
   showMask("maskSettings");
+  diagFill();
 }
 function parseRepo(input) {
   var s = (input || "").trim().replace(/\s/g, "");
