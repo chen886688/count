@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>额度计数器</title>
+<link rel="apple-touch-icon" sizes="180x180" href="icon.png">
+<link rel="icon" type="image/png" sizes="512x512" href="icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="额度">
+<meta name="theme-color" content="#f4f5f7">
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; padding: 0; background: #f4f5f7; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+    color: #1f2328;
+    display: flex; justify-content: center;
+    min-height: 100vh;
+    padding: 14px 12px calc(18px + env(safe-area-inset-bottom));
+  }
+  .app { width: 100%; max-width: 380px; }
+
+  /* ===== 顶部 ===== */
+  .head { display: flex; align-items: center; justify-content: space-between; margin: 2px 2px 6px; }
+  .title { font-size: 20px; font-weight: 700; letter-spacing: .5px; }
+  .btn-reset {
+    font-family: inherit; font-size: 16px; font-weight: 700; color: #1f2328;
+    background: #ffffff; border: 1px solid #e3e6ec; border-radius: 10px;
+    padding: 8px 18px; cursor: pointer;
+  }
+  .btn-reset:active { background: #eef1f6; }
+
+  .countdown { font-size: 15px; color: #4b525c; margin: 0 2px 10px; }
+
+  /* ===== 账号行 ===== */
+  .rows { display: flex; flex-direction: column; gap: 7px; }
+  .row {
+    display: flex; align-items: center; gap: 8px;
+    background: #ffffff; border: 1px solid #e3e6ec; border-radius: 12px;
+    padding: 9px 10px; min-height: 62px;
+  }
+  .name { font-size: 17px; font-weight: 700; white-space: nowrap; }
+  .mid { flex: 1; text-align: center; font-size: 15px; font-weight: 700; color: #ef4444; min-width: 0; }
+  .num { font-size: 22px; font-weight: 700; min-width: 20px; text-align: center; }
+  .chips { display: flex; gap: 7px; }
+  .chip {
+    width: 46px; height: 46px; border: none; border-radius: 9px;
+    cursor: pointer; padding: 0; display: block;
+  }
+  .chip.on { background: #16a34a; }
+  .chip.on:active { background: #128a3f; }
+  .chip.off { background: #dfe3e9; box-shadow: inset 0 0 0 1px #c6ccd5; }
+  .chip.off:active { background: #d3d8e0; }
+
+  .hint { font-size: 13px; color: #7a828c; margin: 12px 2px 0; }
+  .status { font-size: 13px; color: #7a828c; margin: 6px 2px 0; display: flex; align-items: center; gap: 6px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #c6ccd5; flex: 0 0 auto; }
+  .dot.ok { background: #16a34a; }
+  .dot.err { background: #ef4444; }
+  .dot.busy { background: #f59e0b; }
+  .status .txt { flex: 1; }
+  .btn-mini {
+    font-family: inherit; font-size: 13px; color: #1f2328;
+    background: #ffffff; border: 1px solid #e3e6ec; border-radius: 8px;
+    padding: 4px 10px; cursor: pointer;
+  }
+
+  /* ===== 遮罩 / 弹窗 ===== */
+  .mask {
+    position: fixed; inset: 0; background: rgba(20, 24, 30, .35);
+    display: none; align-items: center; justify-content: center; padding: 16px; z-index: 20;
+  }
+  .mask.show { display: flex; }
+  .dlg {
+    background: #ffffff; border-radius: 14px; padding: 20px 18px;
+    width: 100%; max-width: 250px; box-shadow: 0 12px 34px rgba(0,0,0,.18);
+  }
+  .dlg p { margin: 0 0 18px; font-size: 16px; text-align: center; line-height: 1.5; }
+  .dlg-btns { display: flex; gap: 10px; justify-content: center; }
+  .btn {
+    font-family: inherit; font-size: 16px; padding: 9px 22px; border-radius: 10px;
+    border: 1px solid #e3e6ec; background: #eef1f6; color: #1f2328; cursor: pointer; font-weight: 700;
+  }
+  .btn.primary { background: #16a34a; border-color: #16a34a; color: #fff; }
+  .btn.primary:active { background: #128a3f; }
+
+  .panel { max-width: 340px; }
+  .panel h3 { margin: 0 0 4px; font-size: 17px; }
+  .panel .sub { font-size: 12px; color: #7a828c; margin: 0 0 14px; line-height: 1.6; }
+  .field { margin-bottom: 10px; }
+  .field label { display: block; font-size: 13px; color: #4b525c; margin-bottom: 4px; }
+  .field input {
+    width: 100%; font-family: inherit; font-size: 15px; padding: 9px 10px;
+    border: 1px solid #e3e6ec; border-radius: 9px; background: #fafbfc; color: #1f2328;
+  }
+  .field input:focus { outline: none; border-color: #16a34a; background: #fff; }
+  .panel-btns { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; flex-wrap: wrap; }
+  .msg { font-size: 12px; color: #ef4444; min-height: 16px; margin-top: 6px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="head">
+    <span class="title">额度计数器</span>
+    <button class="btn-reset" id="btnReset">重置</button>
+  </div>
+  <div class="countdown" id="countdown">距 0:00 重置 --:--</div>
+  <div class="rows" id="rows"></div>
+  <div class="hint">点方块＝用掉，再点＝撤回</div>
+  <div class="status">
+    <span class="dot" id="dot"></span>
+    <span class="txt" id="statusText">本地模式</span>
+    <button class="btn-mini" id="btnSettings">设置</button>
+  </div>
+</div>
+
+<!-- ===== 确认弹窗 ===== -->
+<div class="mask" id="maskConfirm">
+  <div class="dlg">
+    <p>把所有账号恢复成 2 次？</p>
+    <div class="dlg-btns">
+      <button class="btn primary" id="btnYes">是</button>
+      <button class="btn" id="btnNo">否</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 同步设置 ===== -->
+<div class="mask" id="maskSettings">
+  <div class="dlg panel">
+    <h3>云同步设置</h3>
+    <p class="sub">数据存在你自己的 GitHub 仓库里，手机和电脑读写同一份。填一次即可，之后各设备自动同步。</p>
+    <div class="field">
+      <label>仓库（owner/repo 或粘贴仓库链接）</label>
+      <input id="fRepo" placeholder="例如 zhangsan/quota" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="field">
+      <label>分支</label>
+      <input id="fBranch" placeholder="main" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="field">
+      <label>数据文件路径</label>
+      <input id="fPath" placeholder="quota.json" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="field">
+      <label>Access Token（仓库 Contents 读写权限）</label>
+      <input id="fToken" type="password" placeholder="github_pat_... 或 ghp_..." autocomplete="off" spellcheck="false">
+    </div>
+    <p class="msg" id="cfgMsg"></p>
+    <div class="panel-btns">
+      <button class="btn" id="btnCfgClear">清空</button>
+      <button class="btn" id="btnCfgSave">保存并同步</button>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ================= 常量与状态 ================= */
+var ACCOUNTS = ["臣人之美", "臣1", "臣2", "臣3", "臣4", "臣5"];
+var QUOTA = 2;
+var CFG_KEY = "quota_cfg_v1";
+var DATA_KEY = "quota_data_v1";
+
+var cfg = loadCfg();
+var state = loadLocal();
+var sha = null;
+var pendingNames = {};   // 冲突时需要保住的本机改动
+var pushTimer = null;
+var pollTimer = null;
+var syncing = false;
+var lastSyncAt = null;
+var syncErr = null;
+
+/* ================= 工具函数 ================= */
+function pad2(n) { return (n < 10 ? "0" : "") + n; }
+function today() {
+  var d = new Date();
+  return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+}
+function freshState() {
+  var slots = {};
+  ACCOUNTS.forEach(function (n) { slots[n] = [false, false]; });
+  return { date: today(), updatedAt: Date.now(), slots: slots };
+}
+function normalize(s) {
+  var out = { date: (s && s.date) || today(), updatedAt: (s && s.updatedAt) || 0, slots: {} };
+  ACCOUNTS.forEach(function (n) {
+    var v = (s && s.slots && s.slots[n]) || [false, false];
+    out.slots[n] = [!!v[0], !!v[1]];
+  });
+  return out;
+}
+function used(n) {
+  var v = state.slots[n] || [false, false];
+  return (v[0] ? 1 : 0) + (v[1] ? 1 : 0);
+}
+function left(n) { return QUOTA - used(n); }
+
+function loadLocal() {
+  try {
+    var raw = localStorage.getItem(DATA_KEY);
+    if (raw) {
+      var s = JSON.parse(raw);
+      var ns = normalize(s);
+      if (ns.date !== today()) return freshState();
+      return ns;
+    }
+  } catch (e) {}
+  return freshState();
+}
+function saveLocal() {
+  try { localStorage.setItem(DATA_KEY, JSON.stringify(state)); } catch (e) {}
+}
+
+function loadCfg() {
+  var d = { owner: "", repo: "", branch: "main", path: "quota.json", token: "" };
+  try {
+    var raw = localStorage.getItem(CFG_KEY);
+    if (raw) {
+      var j = JSON.parse(raw);
+      for (var k in d) if (j[k]) d[k] = j[k];
+    }
+  } catch (e) {}
+  return d;
+}
+function saveCfg() {
+  try { localStorage.setItem(CFG_KEY, JSON.stringify(cfg)); } catch (e) {}
+}
+function hasCloud() { return !!(cfg.owner && cfg.repo); }
+
+/* ================= 渲染 ================= */
+var rowEls = {};
+function buildRows() {
+  var wrap = document.getElementById("rows");
+  wrap.innerHTML = "";
+  rowEls = {};
+  ACCOUNTS.forEach(function (name) {
+    var row = document.createElement("div");
+    row.className = "row";
+
+    var nm = document.createElement("span");
+    nm.className = "name";
+    nm.textContent = name;
+
+    var mid = document.createElement("span");
+    mid.className = "mid";
+
+    var num = document.createElement("span");
+    num.className = "num";
+
+    var chips = document.createElement("div");
+    chips.className = "chips";
+    var chipEls = [];
+    for (var i = 0; i < QUOTA; i++) {
+      (function (idx) {
+        var c = document.createElement("button");
+        c.className = "chip";
+        c.type = "button";
+        c.addEventListener("click", function (ev) { ev.stopPropagation(); toggle(name, idx); });
+        chips.appendChild(c);
+        chipEls.push(c);
+      })(i);
+    }
+
+    row.appendChild(nm);
+    row.appendChild(mid);
+    row.appendChild(num);
+    row.appendChild(chips);
+    row.addEventListener("click", function () { toggleFirst(name); });
+
+    wrap.appendChild(row);
+    rowEls[name] = { mid: mid, num: num, chips: chipEls };
+  });
+}
+
+function render() {
+  ACCOUNTS.forEach(function (name) {
+    var el = rowEls[name];
+    if (!el) return;
+    var l = left(name);
+    el.num.textContent = String(l);
+    el.num.style.color = l === 0 ? "#ef4444" : (l === 1 ? "#f59e0b" : "#16a34a");
+    el.mid.textContent = l === 0 ? "额度用完" : "";
+    var v = state.slots[name];
+    el.chips.forEach(function (c, i) {
+      c.className = "chip " + (v[i] ? "off" : "on");
+      c.setAttribute("aria-label", name + " 第" + (i + 1) + "次");
+    });
+  });
+  renderStatus();
+}
+
+function renderStatus() {
+  var dot = document.getElementById("dot");
+  var txt = document.getElementById("statusText");
+  if (!hasCloud()) {
+    dot.className = "dot";
+    txt.textContent = "本地模式 · 点「设置」接上 GitHub";
+    return;
+  }
+  
+  if (syncing) { dot.className = "dot busy"; txt.textContent = "同步中…"; return; }
+  if (syncErr) { dot.className = "dot err"; txt.textContent = "同步失败：" + syncErr; return; }
+  if (!cfg.token) { dot.className = "dot"; txt.textContent = "未填 Token · 只读云端"; return; }
+  dot.className = "dot ok";
+  var t = lastSyncAt ? ago(lastSyncAt) : "尚未同步";
+  txt.textContent = "云同步正常 · " + t;
+}
+function ago(d) {
+  var s = Math.floor((Date.now() - d.getTime()) / 1000);
+  if (s < 10) return "刚刚";
+  if (s < 60) return s + " 秒前";
+  if (s < 3600) return Math.floor(s / 60) + " 分钟前";
+  return "很久前";
+}
+
+/* ================= 交互 ================= */
+function toggle(name, idx) {
+  var v = state.slots[name];
+  v[idx] = !v[idx];
+  state.updatedAt = Date.now();
+  pendingNames[name] = v.slice();
+  saveLocal();
+  render();
+  schedulePush();
+}
+function toggleFirst(name) {
+  var v = state.slots[name];
+  var firstFree = v.indexOf(false);
+  var target = firstFree >= 0 ? firstFree : v.length - 1;
+  toggle(name, target);
+}
+
+function resetAll(ask) {
+  if (!ask) { doReset(); return; }
+  showMask("maskConfirm");
+}
+function doReset() {
+  hideMask("maskConfirm");
+  ACCOUNTS.forEach(function (n) {
+    state.slots[n] = [false, false];
+    pendingNames[n] = [false, false];
+  });
+  state.updatedAt = Date.now();
+  saveLocal();
+  render();
+  schedulePush();
+}
+
+/* ================= 弹窗 ================= */
+function showMask(id) { document.getElementById(id).classList.add("show"); }
+function hideMask(id) { document.getElementById(id).classList.remove("show"); }
+
+/* ================= GitHub 读写 ================= */
+function apiUrl() {
+  return "https://api.github.com/repos/" + cfg.owner + "/" + cfg.repo +
+         "/contents/" + encodeURI(cfg.path) + "?ref=" + encodeURIComponent(cfg.branch);
+}
+function rawUrl() {
+  return "https://raw.githubusercontent.com/" + cfg.owner + "/" + cfg.repo + "/" +
+         cfg.branch + "/" + encodeURI(cfg.path) + "?t=" + Date.now();
+}
+function authHeaders() {
+  var h = { "Accept": "application/vnd.github+json" };
+  if (cfg.token) h["Authorization"] = "Bearer " + cfg.token;
+  return h;
+}
+function b64encode(str) {
+  var bytes = new TextEncoder().encode(str);
+  var bin = "";
+  for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+function b64decode(b64) {
+  var bin = atob(b64.replace(/\s/g, ""));
+  var bytes = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
+async function pullRemote() {
+  if (!cfg.token) {
+    var r = await fetch(rawUrl(), { cache: "no-store" });
+    if (r.status === 404) return { remote: null, sha: null };
+    if (!r.ok) throw new Error("读取 " + r.status);
+    var txt = await r.text();
+    return { remote: normalize(JSON.parse(txt)), sha: null };
+  }
+  var r2 = await fetch(apiUrl(), { headers: authHeaders(), cache: "no-store" });
+  if (r2.status === 404) return { remote: null, sha: null };
+  if (r2.status === 401) throw new Error("Token 无效或过期");
+  if (!r2.ok) throw new Error("读取 " + r2.status);
+  var j = await r2.json();
+  return { remote: normalize(JSON.parse(b64decode(j.content))), sha: j.sha };
+}
+
+async function pushRemote() {
+  if (!cfg.token) return { ok: false, reason: "noToken" };
+  var body = {
+    message: "更新额度 " + state.date + " " + new Date().toLocaleTimeString("zh-CN", { hour12: false }),
+    content: b64encode(JSON.stringify(state, null, 2)),
+    branch: cfg.branch
+  };
+  if (sha) body.sha = sha;
+  var r = await fetch(apiUrl(), {
+    method: "PUT",
+    headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()),
+    body: JSON.stringify(body)
+  });
+  if (r.status === 409) return { ok: false, reason: "conflict" };
+  if (r.status === 401) throw new Error("Token 无效或过期");
+  if (r.status === 403) throw new Error("Token 权限不足（需 Contents 读写）");
+  if (!r.ok) throw new Error("写入 " + r.status);
+  var j = await r.json();
+  sha = j.content.sha;
+  return { ok: true };
+}
+
+/* ================= 同步流程 ================= */
+function schedulePush() {
+  if (pushTimer) clearTimeout(pushTimer);
+  pushTimer = setTimeout(function () { pushTimer = null; syncUp(); }, 700);
+}
+
+async function syncUp() {
+  if (!hasCloud()) return;
+  if (syncing) return;
+  syncing = true; renderStatus();
+  try {
+    var res = await pushRemote();
+    if (!res.ok && res.reason === "conflict") {
+      var pulled = await pullRemote();
+      var merged = pulled.remote || freshState();
+      sha = pulled.sha;
+      Object.keys(pendingNames).forEach(function (n) {
+        if (merged.slots[n]) merged.slots[n] = pendingNames[n].slice();
+      });
+      merged.updatedAt = Math.max(merged.updatedAt || 0, state.updatedAt);
+      state = merged;
+      saveLocal();
+      render();
+      var again = await pushRemote();
+      if (!again.ok) throw new Error("写入冲突");
+    } else if (!res.ok && res.reason === "noToken") {
+      // 无 token：只有本机
+    }
+    pendingNames = {};
+    syncErr = null;
+    lastSyncAt = new Date();
+  } catch (e) {
+    syncErr = e.message || "未知错误";
+  } finally {
+    syncing = false;
+    renderStatus();
+  }
+}
+
+async function syncPoll() {
+  if (!hasCloud() || syncing || pushTimer) return;
+  syncing = true; renderStatus();
+  try {
+    var pulled = await pullRemote();
+    if (pulled.remote) {
+      sha = pulled.sha;
+      var remote = pulled.remote;
+      if (remote.date !== today()) {
+        // 云端还停在昨天，说明这台设备今天第一个打开：按今天的规则重置
+        state = freshState();
+        saveLocal(); render();
+        var r = await pushRemote();
+        if (!r.ok && r.reason !== "noToken") throw new Error("重置写入失败");
+        pendingNames = {};
+      } else if ((remote.updatedAt || 0) > (state.updatedAt || 0)) {
+        state = remote;
+        saveLocal(); render();
+      }
+    }
+    syncErr = null;
+    lastSyncAt = new Date();
+  } catch (e) {
+    syncErr = e.message || "未知错误";
+  } finally {
+    syncing = false;
+    renderStatus();
+  }
+}
+
+/* ================= 倒计时与跨天 ================= */
+function tick() {
+  var now = new Date();
+  var next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
+  var diff = Math.max(0, next - now);
+  var h = Math.floor(diff / 3600000);
+  var m = Math.floor((diff % 3600000) / 60000);
+  var s = Math.floor((diff % 60000) / 1000);
+  document.getElementById("countdown").textContent =
+    "距 0:00 重置 " + (h > 0 ? h + ":" : "") + pad2(m) + ":" + pad2(s);
+
+  if (state.date !== today()) {
+    state = freshState();
+    saveLocal(); render();
+    schedulePush();
+  }
+}
+
+/* ================= 设置面板 ================= */
+function openSettings() {
+  document.getElementById("fRepo").value = cfg.owner && cfg.repo ? cfg.owner + "/" + cfg.repo : "";
+  document.getElementById("fBranch").value = cfg.branch || "main";
+  document.getElementById("fPath").value = cfg.path || "quota.json";
+  document.getElementById("fToken").value = cfg.token || "";
+  document.getElementById("cfgMsg").textContent = "";
+  showMask("maskSettings");
+}
+function parseRepo(input) {
+  var s = (input || "").trim().replace(/\s/g, "");
+  if (!s) return null;
+  var m = s.match(/github\.com\/([^\/]+)\/([^\/]+?)(?:\.git)?$/i);
+  if (m) return { owner: m[1], repo: m[2] };
+  var p = s.split("/");
+  if (p.length >= 2) return { owner: p[0], repo: p[1].replace(/\.git$/i, "") };
+  return null;
+}
+async function saveSettings() {
+  var msg = document.getElementById("cfgMsg");
+  var repo = parseRepo(document.getElementById("fRepo").value);
+  if (!repo) { msg.textContent = "仓库格式不对，填 owner/repo"; return; }
+  var token = document.getElementById("fToken").value.trim();
+  cfg.owner = repo.owner;
+  cfg.repo = repo.repo;
+  cfg.branch = document.getElementById("fBranch").value.trim() || "main";
+  cfg.path = (document.getElementById("fPath").value.trim() || "quota.json").replace(/^\/+/, "");
+  cfg.token = token;
+  saveCfg();
+  msg.textContent = "连接中…";
+  syncing = true; renderStatus();
+  try {
+    var pulled = await pullRemote();
+    sha = pulled.sha;
+    if (!pulled.remote) {
+      // 云端还没有这个文件，用本机数据创建
+      state.updatedAt = Date.now();
+      var r = await pushRemote();
+      if (!r.ok) throw new Error(r.reason === "noToken" ? "需要 Token 才能创建文件" : "创建失败");
+      msg.textContent = "";
+      hideMask("maskSettings");
+    } else {
+      if (pulled.remote.date !== today()) {
+        state = freshState();
+      } else {
+        state = pulled.remote;
+      }
+      lastSyncAt = new Date();
+      saveLocal(); render();
+      msg.textContent = "";
+      hideMask("maskSettings");
+      schedulePush();
+    }
+    syncErr = null;
+  } catch (e) {
+    msg.textContent = e.message || "连接失败";
+    syncErr = e.message || "连接失败";
+  } finally {
+    syncing = false;
+    renderStatus();
+  }
+}
+function clearSettings() {
+  cfg = { owner: "", repo: "", branch: "main", path: "quota.json", token: "" };
+  saveCfg();
+  sha = null; syncErr = null; lastSyncAt = null;
+  hideMask("maskSettings");
+  renderStatus();
+}
+
+/* ================= 启动 ================= */
+buildRows();
+render();
+tick();
+setInterval(tick, 1000);
+
+document.getElementById("btnReset").addEventListener("click", function () { resetAll(true); });
+document.getElementById("btnYes").addEventListener("click", doReset);
+document.getElementById("btnNo").addEventListener("click", function () { hideMask("maskConfirm"); });
+document.getElementById("btnSettings").addEventListener("click", openSettings);
+document.getElementById("btnCfgSave").addEventListener("click", saveSettings);
+document.getElementById("btnCfgClear").addEventListener("click", clearSettings);
+document.getElementById("maskConfirm").addEventListener("click", function (e) {
+  if (e.target === this) hideMask("maskConfirm");
+});
+document.getElementById("maskSettings").addEventListener("click", function (e) {
+  if (e.target === this) hideMask("maskSettings");
+});
+document.addEventListener("keydown", function (e) {
+  if (e.key === "Escape") { hideMask("maskConfirm"); hideMask("maskSettings"); }
+});
+setInterval(function () { renderStatus(); }, 10000);
+
+// 首次进入自动同步一次；之后每 10 秒拉取一次
+if (hasCloud()) { syncPoll(); setInterval(syncPoll, 10000); }
+</script>
+</body>
+</html>
