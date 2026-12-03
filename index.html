@@ -441,103 +441,57 @@ function sameSlots(a, b) {
   return true;
 }
 
-// 以仓库最新快照为底，只把本机刚动过的账号覆盖上去，rev 加一
-function buildFrom(base, fallback) {
-  var src = base ? base : fallback;
-  var out = {
-    date: today(),
-    updatedAt: Date.now(),
-    rev: ((base && base.rev) || 0) + 1,
-    slots: {}
-  };
-  ACCOUNTS.forEach(function (n) { out.slots[n] = src.slots[n].slice(); });
-  Object.keys(pendingNames).forEach(function (n) { out.slots[n] = pendingNames[n].slice(); });
-  return out;
+function cloneState(s) {
+  var o = { date: s.date, updatedAt: s.updatedAt, rev: s.rev || 0, slots: {} };
+  ACCOUNTS.forEach(function (n) { o.slots[n] = s.slots[n].slice(); });
+  return o;
 }
 
 function schedulePush() {
   if (pushTimer) clearTimeout(pushTimer);
-  pushTimer = setTimeout(function () { pushTimer = null; syncOnce(); }, 600);
+  pushTimer = setTimeout(function () { pushTimer = null; flush(); }, 800);
 }
 
-async function syncOnce() {
-  if (!hasCloud() || syncing) return;
+/* 只把本机这份整体推上去：本机永远是最终版本 */
+async function flush() {
+  if (!hasCloud() || syncing || !localDirty) return;
   syncing = true; renderStatus();
   try {
-    if (state.date !== today()) {
-      state = freshState();
-      localDirty = true;
-      ACCOUNTS.forEach(function (n) { pendingNames[n] = [false, false]; });
-      saveLocal(); render();
-    }
-
+    var seqStart = dirtySeq;
     var pulled = await pullRemote();
     sha = pulled.sha;
-    var remote = pulled.remote && pulled.remote.date === today() ? pulled.remote : null;
+    var rr = pulled.remote && pulled.remote.date === today() ? (pulled.remote.rev || 0) : 0;
 
-    if (localDirty && cfg.token) {
-      var seqStart = dirtySeq;
-      var out = buildFrom(remote, state);
-      var res = await pushRemoteState(out);
-      if (!res.ok && res.reason === "conflict") {
-        var p2 = await pullRemote();
-        sha = p2.sha;
-        var r2 = p2.remote && p2.remote.date === today() ? p2.remote : null;
-        out = buildFrom(r2, state);
-        var again = await pushRemoteState(out);
-        if (!again.ok) throw new Error("写入冲突，请再点一次");
-      } else if (!res.ok) {
-        throw new Error("写入失败");
-      }
-      state = out;
-      if (dirtySeq !== seqStart) {
-        // 推送途中又点了：把最新动作重新叠回来，稍后再推一次
-        ACCOUNTS.forEach(function (n) {
-          if (pendingNames[n]) state.slots[n] = pendingNames[n].slice();
-        });
-        state.updatedAt = Date.now();
-        localDirty = true;
-        saveLocal(); render();
-        schedulePush();
-      } else {
-        localDirty = false;
-        pendingNames = {};
-        saveLocal(); render();
-      }
-    } else if (localDirty && !cfg.token) {
-      // 没有 Token：改动只留本机
-    } else if (remote) {
-      var rRev = remote.rev || 0, lRev = state.rev || 0;
-      if (rRev > lRev) {
-        // 云端确实更新（另一台写过）：整份采用
-        state = remote; saveLocal(); render();
-      } else if (rRev < lRev) {
-        // 云端这份比本机旧（多半是缓存），不能拿来覆盖本机，反手推上去
-        if (cfg.token) {
-          state.rev = lRev + 1;
-          state.updatedAt = Date.now();
-          await pushRemoteState(state);
-          saveLocal(); render();
-        }
-      } else if (!sameSlots(remote, state)) {
-        // 版本号相同但内容不同：以本机为准，推高一个版本
-        if (cfg.token) {
-          state.rev = lRev + 1;
-          state.updatedAt = Date.now();
-          await pushRemoteState(state);
-          saveLocal(); render();
-        }
-      }
-    } else {
-      // 仓库里还没有今天的文件（空仓库或还停在昨天）
-      var fresh = state;
-      fresh.rev = (fresh.rev || 0) + 1;
-      fresh.date = today();
-      fresh.updatedAt = Date.now();
-      if (cfg.token) await pushRemoteState(fresh);
-      if (fresh.rev) { state = fresh; saveLocal(); render(); }
+    var out = cloneState(state);
+    out.date = today();
+    out.updatedAt = Date.now();
+    out.rev = Math.max(state.rev || 0, rr) + 1;
+
+    var res = await pushRemoteState(out);
+    if (!res.ok && res.reason === "conflict") {
+      var p2 = await pullRemote();
+      sha = p2.sha;
+      var rr2 = p2.remote && p2.remote.date === today() ? (p2.remote.rev || 0) : 0;
+      out.rev = Math.max(out.rev, rr2) + 1;
+      var again = await pushRemoteState(out);
+      if (!again.ok) throw new Error("写入冲突，请再点一次");
+    } else if (!res.ok) {
+      throw new Error("写入失败");
     }
 
+    state = out;
+    if (dirtySeq !== seqStart) {
+      // 推送途中又点了：把这些动作补回来，稍后再推一次
+      ACCOUNTS.forEach(function (n) { if (pendingNames[n]) state.slots[n] = pendingNames[n].slice(); });
+      state.updatedAt = Date.now();
+      localDirty = true;
+      saveLocal(); render();
+      schedulePush();
+    } else {
+      localDirty = false;
+      pendingNames = {};
+      saveLocal(); render();
+    }
     syncErr = null;
     lastSyncAt = new Date();
   } catch (e) {
@@ -545,6 +499,35 @@ async function syncOnce() {
   } finally {
     syncing = false;
     renderStatus();
+  }
+}
+
+/* 空闲时（且有一阵子没点）才去对齐云端，绝不打断正在操作的本机 */
+async function syncOnce() {
+  if (!hasCloud() || syncing) return;
+
+  if (state.date !== today()) {
+    state = freshState();
+    localDirty = true;
+    ACCOUNTS.forEach(function (n) { pendingNames[n] = [false, false]; });
+    saveLocal(); render();
+  }
+  if (Date.now() - lastActionAt < 2500) return;   // 正在操作，任何同步都暂停
+  if (localDirty) { flush(); return; }
+
+  syncing = true; renderStatus();
+  try {
+    var pulled = await pullRemote();
+    sha = pulled.sha;
+    var r = pulled.remote && pulled.remote.date === today() ? pulled.remote : null;
+    if (r && (r.rev || 0) > (state.rev || 0)) {
+      state = r; saveLocal(); render();
+    }
+    syncErr = null; lastSyncAt = new Date();
+  } catch (e) {
+    syncErr = e.message || "未知错误";
+  } finally {
+    syncing = false; renderStatus();
   }
 }
 
@@ -683,7 +666,10 @@ setInterval(function () { renderStatus(); }, 10000);
 
 // 首次进入自动同步；之后每 6 秒同步一次，回到前台立刻再同步
 if (hasCloud()) { syncOnce(); setInterval(syncOnce, 6000); }
-document.addEventListener("visibilitychange", function () { if (!document.hidden) syncOnce(); });
+document.addEventListener("visibilitychange", function () {
+  if (document.hidden) { if (localDirty) flush(); }
+  else syncOnce();
+});
 window.addEventListener("focus", function () { syncOnce(); });
 window.addEventListener("pageshow", function () { syncOnce(); });
 </script>
