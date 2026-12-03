@@ -323,6 +323,7 @@ function toggle(name, idx) {
   v[idx] = !v[idx];
   state.updatedAt = Date.now();
   localDirty = true;
+  dirtySeq++;
   pendingNames[name] = v.slice();
   saveLocal();
   render();
@@ -347,6 +348,7 @@ function doReset() {
   });
   state.updatedAt = Date.now();
   localDirty = true;
+  dirtySeq++;
   saveLocal();
   render();
   schedulePush();
@@ -423,6 +425,7 @@ async function pushRemoteState(s) {
 
 /* ================= 同步流程：仓库里那份文件就是唯一真相 ================= */
 var localDirty = false;  // 本机有还没推上去的改动
+var dirtySeq = 0;        // 本机操作次数，用于识别“推送途中又改了”
 
 function sameSlots(a, b) {
   if (!a || !b || a.date !== b.date) return false;
@@ -468,6 +471,7 @@ async function syncOnce() {
     var remote = pulled.remote && pulled.remote.date === today() ? pulled.remote : null;
 
     if (localDirty && cfg.token) {
+      var seqStart = dirtySeq;
       var out = buildFrom(remote, state);
       var res = await pushRemoteState(out);
       if (!res.ok && res.reason === "conflict") {
@@ -481,9 +485,20 @@ async function syncOnce() {
         throw new Error("写入失败");
       }
       state = out;
-      localDirty = false;
-      pendingNames = {};
-      saveLocal(); render();
+      if (dirtySeq !== seqStart) {
+        // 推送途中又点了：把最新动作重新叠回来，稍后再推一次
+        ACCOUNTS.forEach(function (n) {
+          if (pendingNames[n]) state.slots[n] = pendingNames[n].slice();
+        });
+        state.updatedAt = Date.now();
+        localDirty = true;
+        saveLocal(); render();
+        schedulePush();
+      } else {
+        localDirty = false;
+        pendingNames = {};
+        saveLocal(); render();
+      }
     } else if (localDirty && !cfg.token) {
       // 没有 Token：改动只留本机
     } else if (remote) {
