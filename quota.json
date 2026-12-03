@@ -4,18 +4,18 @@
   "slots": {
     "臣人之美": [
       false,
-      false
+      true
     ],
     "臣1": [
-      false,
+      true,
       false
     ],
     "臣2": [
       false,
-      false
+      true
     ],
     "臣3": [
-      false,
+      true,
       false
     ],
     "臣4": [
@@ -26,5 +26,13 @@
       true,
       false
     ]
+  },
+  "at": {
+    "臣人之美": 0,
+    "臣1": 0,
+    "臣2": 0,
+    "臣3": 0,
+    "臣4": 0,
+    "臣5": 0
   }
 }
