@@ -1,10 +1,10 @@
 {
   "date": "2026-12-03",
-  "updatedAt": 1796299646194,
+  "updatedAt": 1796299657898,
   "slots": {
     "臣人之美": [
-      true,
-      true
+      false,
+      false
     ],
     "臣1": [
       true,
