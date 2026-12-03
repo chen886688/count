@@ -324,6 +324,7 @@ function toggle(name, idx) {
   state.updatedAt = Date.now();
   localDirty = true;
   dirtySeq++;
+  lastActionAt = Date.now();
   pendingNames[name] = v.slice();
   saveLocal();
   render();
@@ -349,6 +350,7 @@ function doReset() {
   state.updatedAt = Date.now();
   localDirty = true;
   dirtySeq++;
+  lastActionAt = Date.now();
   saveLocal();
   render();
   schedulePush();
@@ -359,9 +361,11 @@ function showMask(id) { document.getElementById(id).classList.add("show"); }
 function hideMask(id) { document.getElementById(id).classList.remove("show"); }
 
 /* ================= GitHub 读写 ================= */
-function apiUrl() {
-  return "https://api.github.com/repos/" + cfg.owner + "/" + cfg.repo +
-         "/contents/" + encodeURI(cfg.path) + "?ref=" + encodeURIComponent(cfg.branch);
+function apiUrl(bust) {
+  var u = "https://api.github.com/repos/" + cfg.owner + "/" + cfg.repo +
+          "/contents/" + encodeURI(cfg.path) + "?ref=" + encodeURIComponent(cfg.branch);
+  if (bust) u += "&t=" + Date.now();
+  return u;
 }
 function rawUrl() {
   return "https://raw.githubusercontent.com/" + cfg.owner + "/" + cfg.repo + "/" +
@@ -393,7 +397,7 @@ async function pullRemote() {
     var txt = await r.text();
     return { remote: normalize(JSON.parse(txt)), sha: null };
   }
-  var r2 = await fetch(apiUrl(), { headers: authHeaders(), cache: "no-store" });
+  var r2 = await fetch(apiUrl(true), { headers: authHeaders(), cache: "no-store" });
   if (r2.status === 404) return { remote: null, sha: null };
   if (r2.status === 401) throw new Error("Token 无效或过期");
   if (!r2.ok) throw new Error("读取 " + r2.status);
@@ -426,6 +430,7 @@ async function pushRemoteState(s) {
 /* ================= 同步流程：仓库里那份文件就是唯一真相 ================= */
 var localDirty = false;  // 本机有还没推上去的改动
 var dirtySeq = 0;        // 本机操作次数，用于识别“推送途中又改了”
+var lastActionAt = 0;    // 最后一次本机操作时间
 
 function sameSlots(a, b) {
   if (!a || !b || a.date !== b.date) return false;
@@ -502,9 +507,26 @@ async function syncOnce() {
     } else if (localDirty && !cfg.token) {
       // 没有 Token：改动只留本机
     } else if (remote) {
-      // 无本机改动：无条件采用仓库里那份，两边必然一致
-      if (!sameSlots(remote, state) || remote.rev !== state.rev) {
+      var rRev = remote.rev || 0, lRev = state.rev || 0;
+      if (rRev > lRev) {
+        // 云端确实更新（另一台写过）：整份采用
         state = remote; saveLocal(); render();
+      } else if (rRev < lRev) {
+        // 云端这份比本机旧（多半是缓存），不能拿来覆盖本机，反手推上去
+        if (cfg.token) {
+          state.rev = lRev + 1;
+          state.updatedAt = Date.now();
+          await pushRemoteState(state);
+          saveLocal(); render();
+        }
+      } else if (!sameSlots(remote, state)) {
+        // 版本号相同但内容不同：以本机为准，推高一个版本
+        if (cfg.token) {
+          state.rev = lRev + 1;
+          state.updatedAt = Date.now();
+          await pushRemoteState(state);
+          saveLocal(); render();
+        }
       }
     } else {
       // 仓库里还没有今天的文件（空仓库或还停在昨天）
