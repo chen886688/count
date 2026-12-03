@@ -180,15 +180,16 @@ function today() {
   return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
 }
 function freshState() {
-  var slots = {};
-  ACCOUNTS.forEach(function (n) { slots[n] = [false, false]; });
-  return { date: today(), updatedAt: Date.now(), slots: slots };
+  var slots = {}, at = {};
+  ACCOUNTS.forEach(function (n) { slots[n] = [false, false]; at[n] = 0; });
+  return { date: today(), updatedAt: Date.now(), slots: slots, at: at };
 }
 function normalize(s) {
-  var out = { date: (s && s.date) || today(), updatedAt: (s && s.updatedAt) || 0, slots: {} };
+  var out = { date: (s && s.date) || today(), updatedAt: (s && s.updatedAt) || 0, slots: {}, at: {} };
   ACCOUNTS.forEach(function (n) {
     var v = (s && s.slots && s.slots[n]) || [false, false];
     out.slots[n] = [!!v[0], !!v[1]];
+    out.at[n] = (s && s.at && s.at[n]) || 0;
   });
   return out;
 }
@@ -321,6 +322,7 @@ function toggle(name, idx) {
   var v = state.slots[name];
   v[idx] = !v[idx];
   state.updatedAt = Date.now();
+  state.at[name] = state.updatedAt;
   pendingNames[name] = v.slice();
   saveLocal();
   render();
@@ -339,11 +341,13 @@ function resetAll(ask) {
 }
 function doReset() {
   hideMask("maskConfirm");
+  var now = Date.now();
   ACCOUNTS.forEach(function (n) {
     state.slots[n] = [false, false];
+    state.at[n] = now;
     pendingNames[n] = [false, false];
   });
-  state.updatedAt = Date.now();
+  state.updatedAt = now;
   saveLocal();
   render();
   schedulePush();
@@ -396,11 +400,11 @@ async function pullRemote() {
   return { remote: normalize(JSON.parse(b64decode(j.content))), sha: j.sha };
 }
 
-async function pushRemote() {
+async function pushRemoteState(s) {
   if (!cfg.token) return { ok: false, reason: "noToken" };
   var body = {
-    message: "更新额度 " + state.date + " " + new Date().toLocaleTimeString("zh-CN", { hour12: false }),
-    content: b64encode(JSON.stringify(state, null, 2)),
+    message: "更新额度 " + s.date + " " + new Date().toLocaleTimeString("zh-CN", { hour12: false }),
+    content: b64encode(JSON.stringify(s, null, 2)),
     branch: cfg.branch
   };
   if (sha) body.sha = sha;
@@ -418,65 +422,89 @@ async function pushRemote() {
   return { ok: true };
 }
 
-/* ================= 同步流程 ================= */
+/* ================= 同步流程（按账号合并，避免互相覆盖） ================= */
+function tsOf(s, n) { return (s && s.at && s.at[n]) || 0; }
+
+function sameSlots(a, b) {
+  if (!a || !b) return false;
+  if (a.date !== b.date) return false;
+  for (var i = 0; i < ACCOUNTS.length; i++) {
+    var n = ACCOUNTS[i];
+    if (!!a.slots[n][0] !== !!b.slots[n][0] || !!a.slots[n][1] !== !!b.slots[n][1]) return false;
+  }
+  return true;
+}
+
+function mergeStates(local, remote) {
+  if (!remote) return local;
+  if (!local) return remote;
+  var out = {
+    date: (local.date > remote.date ? local.date : remote.date),
+    updatedAt: Math.max(local.updatedAt || 0, remote.updatedAt || 0),
+    slots: {}, at: {}
+  };
+  ACCOUNTS.forEach(function (n) {
+    var lt = tsOf(local, n), rt = tsOf(remote, n);
+    var src = rt > lt ? remote : local;
+    out.slots[n] = src.slots[n].slice();
+    out.at[n] = Math.max(lt, rt);
+  });
+  return out;
+}
+
 function schedulePush() {
   if (pushTimer) clearTimeout(pushTimer);
-  pushTimer = setTimeout(function () { pushTimer = null; syncUp(); }, 700);
+  pushTimer = setTimeout(function () { pushTimer = null; syncOnce(); }, 700);
 }
 
-async function syncUp() {
-  if (!hasCloud()) return;
-  if (syncing) return;
+async function syncOnce() {
+  if (!hasCloud() || syncing) return;
   syncing = true; renderStatus();
   try {
-    var res = await pushRemote();
-    if (!res.ok && res.reason === "conflict") {
-      var pulled = await pullRemote();
-      var merged = pulled.remote || freshState();
-      sha = pulled.sha;
-      Object.keys(pendingNames).forEach(function (n) {
-        if (merged.slots[n]) merged.slots[n] = pendingNames[n].slice();
-      });
-      merged.updatedAt = Math.max(merged.updatedAt || 0, state.updatedAt);
-      state = merged;
-      saveLocal();
-      render();
-      var again = await pushRemote();
-      if (!again.ok) throw new Error("写入冲突");
-    } else if (!res.ok && res.reason === "noToken") {
-      // 无 token：只有本机
+    // 跨天：本机先回到今天的全可用
+    if (state.date !== today()) {
+      state = freshState();
+      ACCOUNTS.forEach(function (n) { state.at[n] = Date.now(); });
+      saveLocal(); render();
     }
-    pendingNames = {};
-    syncErr = null;
-    lastSyncAt = new Date();
-  } catch (e) {
-    syncErr = e.message || "未知错误";
-  } finally {
-    syncing = false;
-    renderStatus();
-  }
-}
 
-async function syncPoll() {
-  if (!hasCloud() || syncing || pushTimer) return;
-  syncing = true; renderStatus();
-  try {
     var pulled = await pullRemote();
-    if (pulled.remote) {
-      sha = pulled.sha;
-      var remote = pulled.remote;
-      if (remote.date !== today()) {
-        // 云端还停在昨天，说明这台设备今天第一个打开：按今天的规则重置
-        state = freshState();
-        saveLocal(); render();
-        var r = await pushRemote();
-        if (!r.ok && r.reason !== "noToken") throw new Error("重置写入失败");
-        pendingNames = {};
-      } else if ((remote.updatedAt || 0) > (state.updatedAt || 0)) {
-        state = remote;
-        saveLocal(); render();
+    sha = pulled.sha;
+    var remote = pulled.remote;
+
+    if (!cfg.token) {
+      // 只读模式：直接采用云端
+      if (remote && remote.date === today() && !sameSlots(state, remote)) {
+        state = remote; saveLocal(); render();
+      }
+      syncErr = null; lastSyncAt = new Date();
+      return;
+    }
+
+    // 云端还是昨天的数据 → 视为空，用今天的覆盖
+    if (remote && remote.date !== today()) remote = null;
+
+    var merged = mergeStates(state, remote);
+    if (!sameSlots(merged, state) || merged.date !== state.date) {
+      state = merged; saveLocal(); render();
+    }
+
+    if (!remote || !sameSlots(merged, remote)) {
+      var res = await pushRemoteState(merged);
+      if (!res.ok && res.reason === "conflict") {
+        var p2 = await pullRemote();
+        sha = p2.sha;
+        var r2 = p2.remote && p2.remote.date === today() ? p2.remote : null;
+        var m2 = mergeStates(state, r2);
+        state = m2; saveLocal(); render();
+        var again = await pushRemoteState(m2);
+        if (!again.ok && again.reason !== "noToken") throw new Error("写入冲突");
+      } else if (!res.ok && res.reason !== "noToken") {
+        throw new Error("写入失败");
       }
     }
+
+    pendingNames = {};
     syncErr = null;
     lastSyncAt = new Date();
   } catch (e) {
@@ -598,8 +626,11 @@ document.addEventListener("keydown", function (e) {
 });
 setInterval(function () { renderStatus(); }, 10000);
 
-// 首次进入自动同步一次；之后每 10 秒拉取一次
-if (hasCloud()) { syncPoll(); setInterval(syncPoll, 10000); }
+// 首次进入自动同步；之后每 6 秒同步一次，回到前台立刻再同步
+if (hasCloud()) { syncOnce(); setInterval(syncOnce, 6000); }
+document.addEventListener("visibilitychange", function () { if (!document.hidden) syncOnce(); });
+window.addEventListener("focus", function () { syncOnce(); });
+window.addEventListener("pageshow", function () { syncOnce(); });
 </script>
 </body>
 </html>
