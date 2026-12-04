@@ -1,7 +1,7 @@
 {
   "date": "2026-12-05",
-  "updatedAt": 1796427600216,
-  "rev": 64,
+  "updatedAt": 1796427609331,
+  "rev": 65,
   "slots": {
     "臣人之美": [
       false,
@@ -28,8 +28,8 @@
       false
     ],
     "臣6": [
-      true,
-      false
+      false,
+      true
     ],
     "臣7": [
       true
