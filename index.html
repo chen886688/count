@@ -295,11 +295,15 @@ function normalize(s) {
 }
 function used(n) {
   var v = state.slots[n] || [];
+  var q = quotaOf(n);
   var c = 0;
-  for (var i = 0; i < v.length; i++) if (v[i]) c++;
+  for (var i = 0; i < v.length && i < q; i++) if (v[i]) c++;
   return c;
 }
-function left(n) { return quotaOf(n) - used(n); }
+function left(n) {
+  var l = quotaOf(n) - used(n);
+  return l < 0 ? 0 : l;
+}
 
 function loadLocal() {
   try {
@@ -333,6 +337,29 @@ function saveCfg() {
 }
 function hasCloud() { return !!(cfg.owner && cfg.repo); }
 
+function shapeOf(obj) {
+  return { q: !!(obj && obj.quota), a: !!(obj && obj.accounts && obj.accounts.length) };
+}
+function mergeWithRemote(remote, shape) {
+  // 远端为准，但远端没带的字段（老格式数据）沿用本机，避免额度/账号被冲掉
+  var base = normalize(remote);
+  var hasAcc = !!(shape && shape.a);
+  var hasQ = !!(shape && shape.q);
+  var accs = hasAcc ? base.accounts.slice() : ACCOUNTS.slice();
+  var localQ = quotaMapOf(state);
+  var q = {}, slots = {};
+  accs.forEach(function (n) {
+    var len = hasQ ? (parseInt(remote.quota[n], 10) || DEFAULT_QUOTA) : (localQ[n] || DEFAULT_QUOTA);
+    if (len < 1) len = DEFAULT_QUOTA;
+    if (len > MAX_QUOTA) len = MAX_QUOTA;
+    var src = (remote && remote.slots && remote.slots[n]) || [];
+    var arr = [];
+    for (var i = 0; i < len; i++) arr.push(!!src[i]);
+    q[n] = len;
+    slots[n] = arr;
+  });
+  return { date: base.date, updatedAt: base.updatedAt, rev: base.rev, slots: slots, quota: q, accounts: accs };
+}
 function adoptState(s) {
   state = s;
   setAccounts(s.accounts || DEFAULT_ACCOUNTS);
@@ -666,7 +693,7 @@ async function pullRemote() {
     if (!r.ok) throw new Error("读取 " + r.status);
     var txt = (await r.text()).trim();
     if (!txt) return { remote: null, sha: null };
-    try { return { remote: normalize(JSON.parse(txt)), sha: null }; }
+    try { var o1 = JSON.parse(txt); return { remote: normalize(o1), sha: null, shape: shapeOf(o1) }; }
     catch (e) { throw new Error("云端 " + cfg.path + " 不是合法 JSON，请点「推送到 GitHub」覆盖"); }
   }
   var r2 = await fetch(apiUrl(true), { headers: authHeaders(), cache: "no-store" });
@@ -678,7 +705,7 @@ async function pullRemote() {
   var raw = "";
   try { raw = b64decode(j.content || "").trim(); } catch (e) { raw = ""; }
   if (!raw) return { remote: null, sha: j.sha || null };
-  try { return { remote: normalize(JSON.parse(raw)), sha: j.sha }; }
+  try { var o2 = JSON.parse(raw); return { remote: normalize(o2), sha: j.sha, shape: shapeOf(o2) }; }
   catch (e) { throw new Error("云端 " + cfg.path + " 不是合法 JSON，请点「推送到 GitHub」覆盖"); }
 }
 
@@ -766,7 +793,7 @@ async function flush() {
       ACCOUNTS.forEach(function (n) { if (pendingNames[n]) state.slots[n] = pendingNames[n].slice(); });
       state.updatedAt = Date.now();
       localDirty = true;
-      saveLocal(); render();
+      saveLocal(); buildRows(); render();
       schedulePush();
     } else {
       localDirty = false;
@@ -802,8 +829,10 @@ async function syncOnce() {
     sha = pulled.sha;
     var r = pulled.remote && pulled.remote.date === today() ? pulled.remote : null;
     if (r && (r.rev || 0) > (state.rev || 0)) {
-      adoptState(r);
+      var oldShape = !pulled.shape || !pulled.shape.q || !pulled.shape.a;
+      adoptState(mergeWithRemote(pulled.remote, pulled.shape));
       saveLocal();
+      if (oldShape) { localDirty = true; schedulePush(); }
     }
     syncErr = null; lastSyncAt = new Date();
   } catch (e) {
@@ -896,9 +925,9 @@ async function saveSettings() {
       hideMask("maskSettings");
     } else {
       if (pulled.remote.date !== today()) {
-        adoptState(freshState(state));
+        adoptState(freshState(mergeWithRemote(pulled.remote, pulled.shape)));
       } else {
-        adoptState(pulled.remote);
+        adoptState(mergeWithRemote(pulled.remote, pulled.shape));
       }
       lastSyncAt = new Date();
       saveLocal(); render();
