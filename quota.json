@@ -1,39 +1,58 @@
 {
-  "date": "2026-12-04",
-  "updatedAt": 1796376264028,
-  "rev": 25,
+  "date": "2026-12-05",
+  "updatedAt": 1796426716749,
+  "rev": 1,
   "slots": {
     "臣人之美": [
-      true,
-      true
+      false,
+      false
     ],
     "臣1": [
-      true,
-      true
+      false,
+      false
     ],
     "臣2": [
-      true,
-      true
+      false,
+      false
     ],
     "臣3": [
-      true,
-      true
+      false,
+      false
     ],
     "臣4": [
-      true,
-      true
+      false,
+      false
     ],
     "臣5": [
-      true,
-      true
+      false,
+      false
     ],
     "臣6": [
-      true,
-      true
+      false,
+      false
     ],
     "臣7": [
-      true,
-      true
+      false
     ]
-  }
+  },
+  "quota": {
+    "臣人之美": 2,
+    "臣1": 2,
+    "臣2": 2,
+    "臣3": 2,
+    "臣4": 2,
+    "臣5": 2,
+    "臣6": 2,
+    "臣7": 1
+  },
+  "accounts": [
+    "臣人之美",
+    "臣1",
+    "臣2",
+    "臣3",
+    "臣4",
+    "臣5",
+    "臣6",
+    "臣7"
+  ]
 }
