@@ -279,12 +279,16 @@ function freshState(prev) {
     for (var i = 0; i < q[n]; i++) arr.push(false);
     slots[n] = arr;
   });
-  return { date: today(), updatedAt: Date.now(), rev: 0, slots: slots, quota: q, accounts: accs };
+  var qAt = {};
+  accs.forEach(function (n) { qAt[n] = (prev && prev.quotaAt && +prev.quotaAt[n]) || 0; });
+  return { date: today(), updatedAt: Date.now(), rev: 0, slots: slots, quota: q, quotaAt: qAt, accounts: accs };
 }
 function normalize(s) {
   var accs = accountsOf(s);
   var q = quotaMapOf(s);
-  var out = { date: (s && s.date) || today(), updatedAt: (s && s.updatedAt) || 0, rev: (s && s.rev) || 0, slots: {}, quota: q, accounts: accs };
+  var qAt = {};
+  accs.forEach(function (n) { qAt[n] = (s && s.quotaAt && +s.quotaAt[n]) || 0; });
+  var out = { date: (s && s.date) || today(), updatedAt: (s && s.updatedAt) || 0, rev: (s && s.rev) || 0, slots: {}, quota: q, quotaAt: qAt, accounts: accs };
   accs.forEach(function (n) {
     var v = (s && s.slots && s.slots[n]) || [];
     var arr = [];
@@ -347,9 +351,15 @@ function mergeWithRemote(remote, shape) {
   var hasQ = !!(shape && shape.q);
   var accs = hasAcc ? base.accounts.slice() : ACCOUNTS.slice();
   var localQ = quotaMapOf(state);
-  var q = {}, slots = {};
+  var localAt = (state && state.quotaAt) || {};
+  var remoteAt = (remote && remote.quotaAt) || {};
+  var q = {}, slots = {}, qAt = {};
   accs.forEach(function (n) {
-    var len = hasQ ? (parseInt(remote.quota[n], 10) || DEFAULT_QUOTA) : (localQ[n] || DEFAULT_QUOTA);
+    var rTs = hasQ ? (+remoteAt[n] || 0) : 0;
+    var lTs = +localAt[n] || 0;
+    var useRemote = hasQ && rTs >= lTs;
+    var len = useRemote ? (parseInt(remote.quota[n], 10) || DEFAULT_QUOTA) : (localQ[n] || DEFAULT_QUOTA);
+    qAt[n] = useRemote ? rTs : (lTs || 0);
     if (len < 1) len = DEFAULT_QUOTA;
     if (len > MAX_QUOTA) len = MAX_QUOTA;
     var src = (remote && remote.slots && remote.slots[n]) || [];
@@ -358,7 +368,7 @@ function mergeWithRemote(remote, shape) {
     q[n] = len;
     slots[n] = arr;
   });
-  return { date: base.date, updatedAt: base.updatedAt, rev: base.rev, slots: slots, quota: q, accounts: accs };
+  return { date: base.date, updatedAt: base.updatedAt, rev: base.rev, slots: slots, quota: q, quotaAt: qAt, accounts: accs };
 }
 function adoptState(s) {
   state = s;
@@ -378,6 +388,13 @@ function touch() {
 /* ================= 渲染 ================= */
 var rowEls = {};
 function buildRows() {
+  if (!state.slots) state.slots = {};
+  ACCOUNTS.forEach(function (n) {
+    var q = quotaOf(n);
+    var v = state.slots[n] || (state.slots[n] = []);
+    while (v.length < q) v.push(false);
+    if (v.length > q) v.length = q;
+  });
   var wrap = document.getElementById("rows");
   wrap.innerHTML = "";
   rowEls = {};
@@ -429,7 +446,19 @@ function buildRows() {
   });
 }
 
+function rowsStale() {
+  if (Object.keys(rowEls).length !== ACCOUNTS.length) return true;
+  for (var i = 0; i < ACCOUNTS.length; i++) {
+    var el = rowEls[ACCOUNTS[i]];
+    if (!el) return true;
+    if (el.chips.length !== quotaOf(ACCOUNTS[i])) return true;
+    var v = state.slots[ACCOUNTS[i]] || [];
+    if (v.length !== quotaOf(ACCOUNTS[i])) return true;
+  }
+  return false;
+}
 function render() {
+  if (rowsStale()) buildRows();
   ACCOUNTS.forEach(function (name) {
     var el = rowEls[name];
     if (!el) return;
@@ -437,7 +466,7 @@ function render() {
     el.num.textContent = String(l);
     el.num.style.color = l === 0 ? "#ef4444" : (l === 1 ? "#f59e0b" : "#16a34a");
     el.mid.textContent = l === 0 ? "额度用完" : "";
-    var v = state.slots[name];
+    var v = state.slots[name] || [];
     el.chips.forEach(function (c, i) {
       c.className = "chip " + (v[i] ? "off" : "on");
       c.setAttribute("aria-label", name + " 第" + (i + 1) + "次");
@@ -472,8 +501,8 @@ function ago(d) {
 
 /* ================= 交互 ================= */
 function toggle(name, idx) {
-  var v = state.slots[name];
-  if (!v || idx >= v.length) return;
+  var v = state.slots[name] || (state.slots[name] = []);
+  while (v.length <= idx) v.push(false);
   v[idx] = !v[idx];
   state.updatedAt = Date.now();
   localDirty = true;
@@ -637,7 +666,9 @@ function openQuota(name) {
 function setQuota(name, q) {
   hideMask("maskQuota");
   if (!state.quota) state.quota = quotaMapOf(state);
+  if (!state.quotaAt) state.quotaAt = {};
   state.quota[name] = q;
+  state.quotaAt[name] = Date.now();
   var old = state.slots[name] || [];
   var arr = [];
   for (var i = 0; i < q; i++) arr.push(!!old[i]);
@@ -750,7 +781,8 @@ function sameSlots(a, b) {
 }
 
 function cloneState(s) {
-  var o = { date: s.date, updatedAt: s.updatedAt, rev: s.rev || 0, slots: {}, quota: quotaMapOf(s), accounts: (s.accounts || ACCOUNTS).slice() };
+  var o = { date: s.date, updatedAt: s.updatedAt, rev: s.rev || 0, slots: {}, quota: quotaMapOf(s), quotaAt: {}, accounts: (s.accounts || ACCOUNTS).slice() };
+  ACCOUNTS.forEach(function (n) { o.quotaAt[n] = (s.quotaAt && +s.quotaAt[n]) || 0; });
   ACCOUNTS.forEach(function (n) { o.slots[n] = (s.slots[n] || []).slice(0, o.quota[n]); });
   return o;
 }
@@ -762,7 +794,8 @@ function schedulePush() {
 
 /* 只把本机这份整体推上去：本机永远是最终版本 */
 async function flush() {
-  if (!hasCloud() || syncing || !localDirty) return;
+  if (!hasCloud() || !localDirty) return;
+  if (syncing) { setTimeout(flush, 400); return; }
   syncing = true; renderStatus();
   try {
     var seqStart = dirtySeq;
@@ -771,6 +804,22 @@ async function flush() {
     var rr = pulled.remote && pulled.remote.date === today() ? (pulled.remote.rev || 0) : 0;
 
     var out = cloneState(state);
+    if (pulled.remote && pulled.remote.quota && pulled.remote.quotaAt) {
+      ACCOUNTS.forEach(function (n) {
+        var rTs = +pulled.remote.quotaAt[n] || 0;
+        var lTs = +out.quotaAt[n] || 0;
+        if (rTs > lTs) {
+          var nq = parseInt(pulled.remote.quota[n], 10) || DEFAULT_QUOTA;
+          nq = Math.min(Math.max(nq, 1), MAX_QUOTA);
+          var src = (pulled.remote.slots && pulled.remote.slots[n]) || [];
+          var arr = [];
+          for (var i = 0; i < nq; i++) arr.push(!!src[i]);
+          out.quota[n] = nq;
+          out.slots[n] = arr;
+          out.quotaAt[n] = rTs;
+        }
+      });
+    }
     out.date = today();
     out.updatedAt = Date.now();
     out.rev = Math.max(state.rev || 0, rr) + 1;
@@ -988,6 +1037,18 @@ setInterval(function () { renderStatus(); }, 10000);
 
 // 首次进入自动同步；之后每 6 秒同步一次，回到前台立刻再同步
 if (hasCloud()) { syncOnce(); setInterval(syncOnce, 6000); }
+window.addEventListener("storage", function (e) {
+  if (!e || e.key !== DATA_KEY || !e.newValue) return;
+  try {
+    var s = JSON.parse(e.newValue);
+    if (!s || s.date !== today()) return;
+    if (localDirty) return;
+    adoptState(s);
+    localDirty = false;
+    syncErr = null;
+    lastSyncAt = new Date();
+  } catch (err) {}
+});
 document.addEventListener("visibilitychange", function () {
   if (document.hidden) { if (localDirty) flush(); }
   else syncOnce();
