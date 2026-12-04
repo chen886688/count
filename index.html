@@ -53,6 +53,31 @@
   .chip.on:active { background: #128a3f; }
   .chip.off { background: #dfe3e9; box-shadow: inset 0 0 0 1px #c6ccd5; }
   .chip.off:active { background: #d3d8e0; }
+  .adj {
+    font-family: inherit; font-size: 13px; color: #4b525c;
+    width: 30px; height: 46px; padding: 0; flex: 0 0 auto;
+    background: #f1f3f6; border: 1px solid #e3e6ec; border-radius: 9px; cursor: pointer;
+  }
+  .adj:active { background: #e6eaf0; }
+  .qbtns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+  .qbtn {
+    font-family: inherit; font-size: 16px; font-weight: 700; color: #1f2328;
+    min-width: 56px; padding: 9px 0; border-radius: 10px; cursor: pointer;
+    background: #eef1f6; border: 1px solid #e3e6ec;
+  }
+  .qbtn.cur { background: #16a34a; border-color: #16a34a; color: #fff; }
+  .acclist { max-height: 46vh; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+  .accrow { display: flex; gap: 8px; align-items: center; }
+  .accrow input, .accadd input {
+    flex: 1; min-width: 0; font-family: inherit; font-size: 15px; padding: 8px 10px;
+    border: 1px solid #e3e6ec; border-radius: 9px; background: #fafbfc; color: #1f2328;
+  }
+  .accrow input:focus, .accadd input:focus { outline: none; border-color: #16a34a; background: #fff; }
+  .accrow .del {
+    flex: 0 0 auto; font-family: inherit; font-size: 13px; color: #ef4444;
+    background: #fff; border: 1px solid #f2c4c4; border-radius: 8px; padding: 8px 10px; cursor: pointer;
+  }
+  .accadd { display: flex; gap: 8px; }
 
   .hint { font-size: 13px; color: #7a828c; margin: 12px 2px 0; }
   .status { font-size: 13px; color: #7a828c; margin: 6px 2px 0; display: flex; align-items: center; gap: 6px; }
@@ -108,10 +133,11 @@
   </div>
   <div class="countdown" id="countdown">距 0:00 重置 --:--</div>
   <div class="rows" id="rows"></div>
-  <div class="hint">点方块＝用掉，再点＝撤回</div>
+  <div class="hint">点方块＝用掉，再点＝撤回　·　点「调」改每天次数</div>
   <div class="status">
     <span class="dot" id="dot"></span>
     <span class="txt" id="statusText">本地模式</span>
+    <button class="btn-mini" id="btnAccounts">账号</button>
     <button class="btn-mini" id="btnSettings">设置</button>
   </div>
 </div>
@@ -119,10 +145,38 @@
 <!-- ===== 确认弹窗 ===== -->
 <div class="mask" id="maskConfirm">
   <div class="dlg">
-    <p>把所有账号恢复成 2 次？</p>
+    <p>清空今天所有账号的用量？<br>额度设置不变。</p>
     <div class="dlg-btns">
       <button class="btn primary" id="btnYes">是</button>
       <button class="btn" id="btnNo">否</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 额度调整弹窗 ===== -->
+<div class="mask" id="maskQuota">
+  <div class="dlg">
+    <p id="quotaTitle">每天几次？</p>
+    <div class="qbtns" id="quotaBtns"></div>
+    <div class="dlg-btns" style="margin-top:14px">
+      <button class="btn" id="quotaCancel">取消</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 账号管理 ===== -->
+<div class="mask" id="maskAcc">
+  <div class="dlg panel" style="max-width:320px">
+    <h3>账号管理</h3>
+    <p class="sub">直接点框里的名字改，改完自动保存；点「删」两下删除。</p>
+    <div class="acclist" id="accList"></div>
+    <div class="accadd">
+      <input id="accNew" placeholder="新账号名，如 臣8" autocomplete="off" spellcheck="false">
+      <button class="btn primary" id="btnAccAdd" style="padding:9px 14px">添加</button>
+    </div>
+    <p class="msg" id="accMsg"></p>
+    <div class="panel-btns">
+      <button class="btn" id="btnAccClose">完成</button>
     </div>
   </div>
 </div>
@@ -159,13 +213,16 @@
 
 <script>
 /* ================= 常量与状态 ================= */
-var ACCOUNTS = ["臣人之美", "臣1", "臣2", "臣3", "臣4", "臣5", "臣6"];
-var QUOTA = 2;
+var DEFAULT_ACCOUNTS = ["臣人之美", "臣1", "臣2", "臣3", "臣4", "臣5", "臣6", "臣7"];
+var ACCOUNTS = DEFAULT_ACCOUNTS.slice();
+var DEFAULT_QUOTA = 2;   // 每个账号每天默认次数
+var MAX_QUOTA = 2;       // 每天次数：1 或 2
 var CFG_KEY = "quota_cfg_v1";
 var DATA_KEY = "quota_data_v1";
 
 var cfg = loadCfg();
 var state = loadLocal();
+setAccounts(state.accounts || DEFAULT_ACCOUNTS);
 var sha = null;
 var pendingNames = {};   // 冲突时需要保住的本机改动
 var pushTimer = null;
@@ -180,24 +237,69 @@ function today() {
   var d = new Date();
   return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
 }
-function freshState() {
+function setAccounts(list) {
+  ACCOUNTS.length = 0;
+  (list || []).forEach(function (n) {
+    n = String(n || "").trim();
+    if (n && ACCOUNTS.indexOf(n) < 0) ACCOUNTS.push(n);
+  });
+  if (!ACCOUNTS.length) DEFAULT_ACCOUNTS.forEach(function (n) { ACCOUNTS.push(n); });
+}
+function accountsOf(o) {
+  var a = o && o.accounts;
+  if (a && a.length) {
+    var out = [];
+    a.forEach(function (n) {
+      n = String(n || "").trim();
+      if (n && out.indexOf(n) < 0) out.push(n);
+    });
+    if (out.length) return out;
+  }
+  return DEFAULT_ACCOUNTS.slice();
+}
+function quotaMapOf(o) {
+  var accs = accountsOf(o);
+  var out = {};
+  accs.forEach(function (n) {
+    var v = o && o.quota ? parseInt(o.quota[n], 10) : NaN;
+    out[n] = (v >= 1 && v <= MAX_QUOTA) ? v : DEFAULT_QUOTA;
+  });
+  return out;
+}
+function quotaOf(n) {
+  var v = state && state.quota ? parseInt(state.quota[n], 10) : NaN;
+  return (v >= 1 && v <= MAX_QUOTA) ? v : DEFAULT_QUOTA;
+}
+function freshState(prev) {
+  var accs = accountsOf(prev);
+  var q = quotaMapOf(prev);
   var slots = {};
-  ACCOUNTS.forEach(function (n) { slots[n] = [false, false]; });
-  return { date: today(), updatedAt: Date.now(), rev: 0, slots: slots };
+  accs.forEach(function (n) {
+    var arr = [];
+    for (var i = 0; i < q[n]; i++) arr.push(false);
+    slots[n] = arr;
+  });
+  return { date: today(), updatedAt: Date.now(), rev: 0, slots: slots, quota: q, accounts: accs };
 }
 function normalize(s) {
-  var out = { date: (s && s.date) || today(), updatedAt: (s && s.updatedAt) || 0, rev: (s && s.rev) || 0, slots: {} };
-  ACCOUNTS.forEach(function (n) {
-    var v = (s && s.slots && s.slots[n]) || [false, false];
-    out.slots[n] = [!!v[0], !!v[1]];
+  var accs = accountsOf(s);
+  var q = quotaMapOf(s);
+  var out = { date: (s && s.date) || today(), updatedAt: (s && s.updatedAt) || 0, rev: (s && s.rev) || 0, slots: {}, quota: q, accounts: accs };
+  accs.forEach(function (n) {
+    var v = (s && s.slots && s.slots[n]) || [];
+    var arr = [];
+    for (var i = 0; i < q[n]; i++) arr.push(!!v[i]);
+    out.slots[n] = arr;
   });
   return out;
 }
 function used(n) {
-  var v = state.slots[n] || [false, false];
-  return (v[0] ? 1 : 0) + (v[1] ? 1 : 0);
+  var v = state.slots[n] || [];
+  var c = 0;
+  for (var i = 0; i < v.length; i++) if (v[i]) c++;
+  return c;
 }
-function left(n) { return QUOTA - used(n); }
+function left(n) { return quotaOf(n) - used(n); }
 
 function loadLocal() {
   try {
@@ -205,7 +307,7 @@ function loadLocal() {
     if (raw) {
       var s = JSON.parse(raw);
       var ns = normalize(s);
-      if (ns.date !== today()) return freshState();
+      if (ns.date !== today()) return freshState(ns);
       return ns;
     }
   } catch (e) {}
@@ -231,6 +333,21 @@ function saveCfg() {
 }
 function hasCloud() { return !!(cfg.owner && cfg.repo); }
 
+function adoptState(s) {
+  state = s;
+  setAccounts(s.accounts || DEFAULT_ACCOUNTS);
+  buildRows();
+  render();
+}
+function touch() {
+  state.updatedAt = Date.now();
+  localDirty = true;
+  dirtySeq++;
+  lastActionAt = Date.now();
+  saveLocal();
+  schedulePush();
+}
+
 /* ================= 渲染 ================= */
 var rowEls = {};
 function buildRows() {
@@ -254,7 +371,8 @@ function buildRows() {
     var chips = document.createElement("div");
     chips.className = "chips";
     var chipEls = [];
-    for (var i = 0; i < QUOTA; i++) {
+    var qn = quotaOf(name);
+    for (var i = 0; i < qn; i++) {
       (function (idx) {
         var c = document.createElement("button");
         c.className = "chip";
@@ -265,10 +383,18 @@ function buildRows() {
       })(i);
     }
 
+    var adj = document.createElement("button");
+    adj.className = "adj";
+    adj.type = "button";
+    adj.textContent = "调";
+    adj.setAttribute("aria-label", name + " 调整每天次数");
+    adj.addEventListener("click", function (ev) { ev.stopPropagation(); openQuota(name); });
+
     row.appendChild(nm);
     row.appendChild(mid);
     row.appendChild(num);
     row.appendChild(chips);
+    row.appendChild(adj);
     row.addEventListener("click", function () { toggleFirst(name); });
 
     wrap.appendChild(row);
@@ -320,6 +446,7 @@ function ago(d) {
 /* ================= 交互 ================= */
 function toggle(name, idx) {
   var v = state.slots[name];
+  if (!v || idx >= v.length) return;
   v[idx] = !v[idx];
   state.updatedAt = Date.now();
   localDirty = true;
@@ -344,14 +471,157 @@ function resetAll(ask) {
 function doReset() {
   hideMask("maskConfirm");
   ACCOUNTS.forEach(function (n) {
-    state.slots[n] = [false, false];
-    pendingNames[n] = [false, false];
+    var arr = [];
+    for (var i = 0; i < quotaOf(n); i++) arr.push(false);
+    state.slots[n] = arr;
+    pendingNames[n] = arr.slice();
   });
   state.updatedAt = Date.now();
   localDirty = true;
   dirtySeq++;
   lastActionAt = Date.now();
   saveLocal();
+  render();
+  schedulePush();
+}
+
+/* ================= 账号管理 ================= */
+function openAcc() {
+  document.getElementById("accMsg").textContent = "";
+  document.getElementById("accNew").value = "";
+  buildAccList();
+  showMask("maskAcc");
+}
+function buildAccList() {
+  var wrap = document.getElementById("accList");
+  wrap.innerHTML = "";
+  ACCOUNTS.forEach(function (n) {
+    var row = document.createElement("div");
+    row.className = "accrow";
+
+    var inp = document.createElement("input");
+    inp.value = n;
+    inp.setAttribute("aria-label", n + " 改名");
+    inp.addEventListener("change", function () { doRename(n, inp.value, inp); });
+    inp.addEventListener("keydown", function (e) { if (e.key === "Enter") inp.blur(); });
+
+    var del = document.createElement("button");
+    del.className = "del";
+    del.type = "button";
+    del.textContent = "删";
+    var armed = false;
+    del.addEventListener("click", function () {
+      if (!armed) {
+        armed = true;
+        del.textContent = "确认?";
+        del.style.background = "#ef4444";
+        del.style.color = "#fff";
+        setTimeout(function () {
+          armed = false;
+          del.textContent = "删";
+          del.style.background = "";
+          del.style.color = "";
+        }, 2500);
+        return;
+      }
+      doRemove(n);
+    });
+
+    row.appendChild(inp);
+    row.appendChild(del);
+    wrap.appendChild(row);
+  });
+}
+function accMsg(t) { document.getElementById("accMsg").textContent = t || ""; }
+function doRename(oldName, val, inp) {
+  var nn = String(val || "").trim();
+  if (!nn) { accMsg("名字不能为空"); inp.value = oldName; return; }
+  if (nn === oldName) return;
+  if (ACCOUNTS.indexOf(nn) >= 0) { accMsg("已有同名账号：" + nn); inp.value = oldName; return; }
+  var idx = ACCOUNTS.indexOf(oldName);
+  state.slots[nn] = (state.slots[oldName] || []).slice();
+  delete state.slots[oldName];
+  if (!state.quota) state.quota = quotaMapOf(state);
+  state.quota[nn] = state.quota[oldName] || DEFAULT_QUOTA;
+  delete state.quota[oldName];
+  state.accounts[idx] = nn;
+  setAccounts(state.accounts);
+  pendingNames = {};
+  touch();
+  buildAccList();
+  buildRows();
+  render();
+  accMsg("已改名为 " + nn);
+}
+function doAdd() {
+  var el = document.getElementById("accNew");
+  var nn = String(el.value || "").trim();
+  if (!nn) { accMsg("请输入账号名"); return; }
+  if (ACCOUNTS.indexOf(nn) >= 0) { accMsg("已有同名账号：" + nn); return; }
+  var arr = [];
+  for (var i = 0; i < DEFAULT_QUOTA; i++) arr.push(false);
+  state.accounts = (state.accounts || ACCOUNTS.slice());
+  state.accounts.push(nn);
+  state.slots[nn] = arr;
+  if (!state.quota) state.quota = quotaMapOf(state);
+  state.quota[nn] = DEFAULT_QUOTA;
+  setAccounts(state.accounts);
+  el.value = "";
+  touch();
+  buildAccList();
+  buildRows();
+  render();
+  accMsg("已添加 " + nn);
+}
+function doRemove(n) {
+  if (ACCOUNTS.length <= 1) { accMsg("至少保留一个账号"); return; }
+  state.accounts = (state.accounts || ACCOUNTS.slice()).filter(function (x) { return x !== n; });
+  delete state.slots[n];
+  if (state.quota) delete state.quota[n];
+  setAccounts(state.accounts);
+  pendingNames = {};
+  touch();
+  buildAccList();
+  buildRows();
+  render();
+  accMsg("已删除 " + n);
+}
+
+/* ================= 额度调整 ================= */
+var adjName = null;
+function openQuota(name) {
+  adjName = name;
+  document.getElementById("quotaTitle").textContent = name + "　每天几次？";
+  var wrap = document.getElementById("quotaBtns");
+  wrap.innerHTML = "";
+  var cur = quotaOf(name);
+  for (var i = 1; i <= 2; i++) {
+    (function (v) {
+      var b = document.createElement("button");
+      b.className = "qbtn" + (v === cur ? " cur" : "");
+      b.type = "button";
+      b.textContent = v + " 次";
+      b.addEventListener("click", function () { setQuota(name, v); });
+      wrap.appendChild(b);
+    })(i);
+  }
+  showMask("maskQuota");
+}
+function setQuota(name, q) {
+  hideMask("maskQuota");
+  if (!state.quota) state.quota = quotaMapOf(state);
+  state.quota[name] = q;
+  var old = state.slots[name] || [];
+  var arr = [];
+  for (var i = 0; i < q; i++) arr.push(!!old[i]);
+  state.slots[name] = arr;
+  state.updatedAt = Date.now();
+  localDirty = true;
+  dirtySeq++;
+  lastActionAt = Date.now();
+  pendingNames[name] = arr.slice();
+  saveLocal();
+  buildRows();
   render();
   schedulePush();
 }
@@ -394,15 +664,22 @@ async function pullRemote() {
     var r = await fetch(rawUrl(), { cache: "no-store" });
     if (r.status === 404) return { remote: null, sha: null };
     if (!r.ok) throw new Error("读取 " + r.status);
-    var txt = await r.text();
-    return { remote: normalize(JSON.parse(txt)), sha: null };
+    var txt = (await r.text()).trim();
+    if (!txt) return { remote: null, sha: null };
+    try { return { remote: normalize(JSON.parse(txt)), sha: null }; }
+    catch (e) { throw new Error("云端 " + cfg.path + " 不是合法 JSON，请点「推送到 GitHub」覆盖"); }
   }
   var r2 = await fetch(apiUrl(true), { headers: authHeaders(), cache: "no-store" });
   if (r2.status === 404) return { remote: null, sha: null };
   if (r2.status === 401) throw new Error("Token 无效或过期");
+  if (r2.status === 403) throw new Error("读取 403（Token 权限不足或接口限流）");
   if (!r2.ok) throw new Error("读取 " + r2.status);
   var j = await r2.json();
-  return { remote: normalize(JSON.parse(b64decode(j.content))), sha: j.sha };
+  var raw = "";
+  try { raw = b64decode(j.content || "").trim(); } catch (e) { raw = ""; }
+  if (!raw) return { remote: null, sha: j.sha || null };
+  try { return { remote: normalize(JSON.parse(raw)), sha: j.sha }; }
+  catch (e) { throw new Error("云端 " + cfg.path + " 不是合法 JSON，请点「推送到 GitHub」覆盖"); }
 }
 
 async function pushRemoteState(s) {
@@ -436,14 +713,18 @@ function sameSlots(a, b) {
   if (!a || !b || a.date !== b.date) return false;
   for (var i = 0; i < ACCOUNTS.length; i++) {
     var n = ACCOUNTS[i];
-    if (!!a.slots[n][0] !== !!b.slots[n][0] || !!a.slots[n][1] !== !!b.slots[n][1]) return false;
+    var qa = (a.quota && a.quota[n]) || DEFAULT_QUOTA;
+    var qb = (b.quota && b.quota[n]) || DEFAULT_QUOTA;
+    if (qa !== qb) return false;
+    var xa = a.slots[n] || [], xb = b.slots[n] || [];
+    for (var j = 0; j < Math.max(qa, qb); j++) if (!!xa[j] !== !!xb[j]) return false;
   }
   return true;
 }
 
 function cloneState(s) {
-  var o = { date: s.date, updatedAt: s.updatedAt, rev: s.rev || 0, slots: {} };
-  ACCOUNTS.forEach(function (n) { o.slots[n] = s.slots[n].slice(); });
+  var o = { date: s.date, updatedAt: s.updatedAt, rev: s.rev || 0, slots: {}, quota: quotaMapOf(s), accounts: (s.accounts || ACCOUNTS).slice() };
+  ACCOUNTS.forEach(function (n) { o.slots[n] = (s.slots[n] || []).slice(0, o.quota[n]); });
   return o;
 }
 
@@ -507,9 +788,9 @@ async function syncOnce() {
   if (!hasCloud() || syncing) return;
 
   if (state.date !== today()) {
-    state = freshState();
+    state = freshState(state);
     localDirty = true;
-    ACCOUNTS.forEach(function (n) { pendingNames[n] = [false, false]; });
+    ACCOUNTS.forEach(function (n) { pendingNames[n] = state.slots[n].slice(); });
     saveLocal(); render();
   }
   if (Date.now() - lastActionAt < 2500) return;   // 正在操作，任何同步都暂停
@@ -521,7 +802,8 @@ async function syncOnce() {
     sha = pulled.sha;
     var r = pulled.remote && pulled.remote.date === today() ? pulled.remote : null;
     if (r && (r.rev || 0) > (state.rev || 0)) {
-      state = r; saveLocal(); render();
+      adoptState(r);
+      saveLocal();
     }
     syncErr = null; lastSyncAt = new Date();
   } catch (e) {
@@ -541,7 +823,7 @@ async function diagFill() {
     var p = await pullRemote();
     var r = p.remote;
     el.textContent =
-      "本机 rev：" + (state.rev || 0) + "　云端 rev：" + (r ? r.rev : "文件不存在") +
+      "本机 rev：" + (state.rev || 0) + "　云端 rev：" + (r ? r.rev : (p.sha ? "空文件" : "文件不存在")) +
       "\n云端更新时间：" + (r ? new Date(r.updatedAt).toLocaleString("zh-CN") : "-") +
       "\n云端 sha：" + (p.sha ? p.sha.slice(0, 7) : "无") +
       "\n本机未推送：" + (localDirty ? "有" : "无") +
@@ -564,7 +846,7 @@ function tick() {
     "距 0:00 重置 " + (h > 0 ? h + ":" : "") + pad2(m) + ":" + pad2(s);
 
   if (state.date !== today()) {
-    state = freshState();
+    state = freshState(state);
     saveLocal(); render();
     schedulePush();
   }
@@ -614,9 +896,9 @@ async function saveSettings() {
       hideMask("maskSettings");
     } else {
       if (pulled.remote.date !== today()) {
-        state = freshState();
+        adoptState(freshState(state));
       } else {
-        state = pulled.remote;
+        adoptState(pulled.remote);
       }
       lastSyncAt = new Date();
       saveLocal(); render();
@@ -651,6 +933,17 @@ document.getElementById("btnReset").addEventListener("click", function () { rese
 document.getElementById("btnYes").addEventListener("click", doReset);
 document.getElementById("btnNo").addEventListener("click", function () { hideMask("maskConfirm"); });
 document.getElementById("btnSettings").addEventListener("click", openSettings);
+document.getElementById("quotaCancel").addEventListener("click", function () { hideMask("maskQuota"); });
+document.getElementById("btnAccounts").addEventListener("click", openAcc);
+document.getElementById("btnAccAdd").addEventListener("click", doAdd);
+document.getElementById("accNew").addEventListener("keydown", function (e) { if (e.key === "Enter") doAdd(); });
+document.getElementById("btnAccClose").addEventListener("click", function () { hideMask("maskAcc"); });
+document.getElementById("maskAcc").addEventListener("click", function (e) {
+  if (e.target === this) hideMask("maskAcc");
+});
+document.getElementById("maskQuota").addEventListener("click", function (e) {
+  if (e.target === this) hideMask("maskQuota");
+});
 document.getElementById("btnCfgSave").addEventListener("click", saveSettings);
 document.getElementById("btnCfgClear").addEventListener("click", clearSettings);
 document.getElementById("maskConfirm").addEventListener("click", function (e) {
