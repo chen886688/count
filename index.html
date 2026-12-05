@@ -219,6 +219,7 @@ var DEFAULT_QUOTA = 2;   // 每个账号每天默认次数
 var MAX_QUOTA = 2;       // 每天次数：1 或 2
 var CFG_KEY = "quota_cfg_v1";
 var DATA_KEY = "quota_data_v1";
+var APP_V = "2026-12-05c";
 
 var cfg = loadCfg();
 var state = loadLocal();
@@ -879,9 +880,17 @@ async function syncOnce() {
     var r = pulled.remote && pulled.remote.date === today() ? pulled.remote : null;
     if (r && (r.rev || 0) > (state.rev || 0)) {
       var oldShape = !pulled.shape || !pulled.shape.q || !pulled.shape.a;
-      adoptState(mergeWithRemote(pulled.remote, pulled.shape));
+      var merged = mergeWithRemote(pulled.remote, pulled.shape);
+      var quotaDiff = false;
+      if (pulled.remote && pulled.remote.quota) {
+        for (var qi = 0; qi < ACCOUNTS.length; qi++) {
+          var qn2 = ACCOUNTS[qi];
+          if (merged.quota[qn2] !== (parseInt(pulled.remote.quota[qn2], 10) || DEFAULT_QUOTA)) { quotaDiff = true; break; }
+        }
+      }
+      adoptState(merged);
       saveLocal();
-      if (oldShape) { localDirty = true; schedulePush(); }
+      if (oldShape || quotaDiff) { localDirty = true; schedulePush(); }
     }
     syncErr = null; lastSyncAt = new Date();
   } catch (e) {
@@ -901,7 +910,8 @@ async function diagFill() {
     var p = await pullRemote();
     var r = p.remote;
     el.textContent =
-      "本机 rev：" + (state.rev || 0) + "　云端 rev：" + (r ? r.rev : (p.sha ? "空文件" : "文件不存在")) +
+      "版本：" + APP_V +
+      "\n本机 rev：" + (state.rev || 0) + "　云端 rev：" + (r ? r.rev : (p.sha ? "空文件" : "文件不存在")) +
       "\n云端更新时间：" + (r ? new Date(r.updatedAt).toLocaleString("zh-CN") : "-") +
       "\n云端 sha：" + (p.sha ? p.sha.slice(0, 7) : "无") +
       "\n本机未推送：" + (localDirty ? "有" : "无") +
