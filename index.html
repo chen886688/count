@@ -219,7 +219,7 @@ var DEFAULT_QUOTA = 2;   // 每个账号每天默认次数
 var MAX_QUOTA = 2;       // 每天次数：1 或 2
 var CFG_KEY = "quota_cfg_v1";
 var DATA_KEY = "quota_data_v1";
-var APP_V = "2026-12-05d";
+var APP_V = "2026-12-05e";
 
 var cfg = loadCfg();
 var state = loadLocal();
@@ -227,6 +227,7 @@ setAccounts(state.accounts || DEFAULT_ACCOUNTS);
 var sha = null;
 var pendingNames = {};   // 冲突时需要保住的本机改动
 var pendingQuota = {};   // 推送途中改过的额度，推完要补回来
+var quotaTouched = {};   // 本机亲手改过额度、还没成功推上去的账号
 var pushTimer = null;
 var pollTimer = null;
 var syncing = false;
@@ -359,7 +360,7 @@ function mergeWithRemote(remote, shape) {
   accs.forEach(function (n) {
     var rTs = hasQ ? (+remoteAt[n] || 0) : 0;
     var lTs = +localAt[n] || 0;
-    var useRemote = hasQ && rTs >= lTs;
+    var useRemote = hasQ && rTs > lTs;
     var len = useRemote ? (parseInt(remote.quota[n], 10) || DEFAULT_QUOTA) : (localQ[n] || DEFAULT_QUOTA);
     qAt[n] = useRemote ? rTs : (lTs || 0);
     if (len < 1) len = DEFAULT_QUOTA;
@@ -672,6 +673,7 @@ function setQuota(name, q) {
   state.quota[name] = q;
   state.quotaAt[name] = Date.now();
   pendingQuota[name] = { q: q, ts: state.quotaAt[name] };
+  quotaTouched[name] = true;
   var old = state.slots[name] || [];
   var arr = [];
   for (var i = 0; i < q; i++) arr.push(!!old[i]);
@@ -809,6 +811,7 @@ async function flush() {
     var out = cloneState(state);
     if (pulled.remote && pulled.remote.quota && pulled.remote.quotaAt) {
       ACCOUNTS.forEach(function (n) {
+        if (quotaTouched[n] || (pendingQuota[n] && pendingQuota[n].ts >= (+out.quotaAt[n] || 0))) return;
         var rTs = +pulled.remote.quotaAt[n] || 0;
         var lTs = +out.quotaAt[n] || 0;
         if (rTs > lTs) {
@@ -866,6 +869,7 @@ async function flush() {
       localDirty = false;
       pendingNames = {};
       pendingQuota = {};
+      quotaTouched = {};
       saveLocal(); buildRows(); render();
     }
     syncErr = null;
