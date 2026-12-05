@@ -219,13 +219,14 @@ var DEFAULT_QUOTA = 2;   // 每个账号每天默认次数
 var MAX_QUOTA = 2;       // 每天次数：1 或 2
 var CFG_KEY = "quota_cfg_v1";
 var DATA_KEY = "quota_data_v1";
-var APP_V = "2026-12-05c";
+var APP_V = "2026-12-05d";
 
 var cfg = loadCfg();
 var state = loadLocal();
 setAccounts(state.accounts || DEFAULT_ACCOUNTS);
 var sha = null;
 var pendingNames = {};   // 冲突时需要保住的本机改动
+var pendingQuota = {};   // 推送途中改过的额度，推完要补回来
 var pushTimer = null;
 var pollTimer = null;
 var syncing = false;
@@ -670,6 +671,7 @@ function setQuota(name, q) {
   if (!state.quotaAt) state.quotaAt = {};
   state.quota[name] = q;
   state.quotaAt[name] = Date.now();
+  pendingQuota[name] = { q: q, ts: state.quotaAt[name] };
   var old = state.slots[name] || [];
   var arr = [];
   for (var i = 0; i < q; i++) arr.push(!!old[i]);
@@ -839,8 +841,23 @@ async function flush() {
 
     state = out;
     if (dirtySeq !== seqStart) {
-      // 推送途中又点了：把这些动作补回来，稍后再推一次
-      ACCOUNTS.forEach(function (n) { if (pendingNames[n]) state.slots[n] = pendingNames[n].slice(); });
+      // 推送途中又改了：把这些动作补回来，稍后再推一次
+      if (!state.quotaAt) state.quotaAt = {};
+      ACCOUNTS.forEach(function (n) {
+        var pq = pendingQuota[n];
+        if (pq && pq.ts > (state.quotaAt[n] || 0)) {
+          var src = pendingNames[n] || [];
+          var arr = [];
+          for (var i = 0; i < pq.q; i++) arr.push(!!src[i]);
+          state.quota[n] = pq.q;
+          state.quotaAt[n] = pq.ts;
+          state.slots[n] = arr;
+        } else if (pendingNames[n]) {
+          var m = [];
+          for (var j = 0; j < quotaOf(n); j++) m.push(!!pendingNames[n][j]);
+          state.slots[n] = m;
+        }
+      });
       state.updatedAt = Date.now();
       localDirty = true;
       saveLocal(); buildRows(); render();
@@ -848,7 +865,8 @@ async function flush() {
     } else {
       localDirty = false;
       pendingNames = {};
-      saveLocal(); render();
+      pendingQuota = {};
+      saveLocal(); buildRows(); render();
     }
     syncErr = null;
     lastSyncAt = new Date();
@@ -874,9 +892,11 @@ async function syncOnce() {
   if (localDirty) { flush(); return; }
 
   syncing = true; renderStatus();
+  var seq0 = dirtySeq;
   try {
     var pulled = await pullRemote();
     sha = pulled.sha;
+    if (dirtySeq !== seq0) return;   // 拉取途中用户又改了，这次不采用
     var r = pulled.remote && pulled.remote.date === today() ? pulled.remote : null;
     if (r && (r.rev || 0) > (state.rev || 0)) {
       var oldShape = !pulled.shape || !pulled.shape.q || !pulled.shape.a;
