@@ -1,7 +1,7 @@
 {
   "date": "2026-12-05",
-  "updatedAt": 1796429442809,
-  "rev": 206,
+  "updatedAt": 1796429445603,
+  "rev": 207,
   "slots": {
     "臣人之美": [
       false,
@@ -16,20 +16,20 @@
       false
     ],
     "臣3": [
-      false,
-      false
+      true,
+      true
     ],
     "臣4": [
-      false
+      true
     ],
     "臣5": [
-      false
+      true
     ],
     "臣6 手机": [
       true
     ],
     "臣7 手机": [
-      false
+      true
     ]
   },
   "quota": {
