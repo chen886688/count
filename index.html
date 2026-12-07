@@ -85,6 +85,8 @@
   .dot.ok { background: #16a34a; }
   .dot.err { background: #ef4444; }
   .dot.busy { background: #f59e0b; }
+   .dot.warn { background: #d97706; }
+   .status.retry { cursor: pointer; }
   .status .txt { flex: 1; }
   .btn-mini {
     font-family: inherit; font-size: 13px; color: #1f2328;
@@ -219,7 +221,8 @@ var DEFAULT_QUOTA = 2;   // 每个账号每天默认次数
 var MAX_QUOTA = 2;       // 每天次数：1 或 2
 var CFG_KEY = "quota_cfg_v1";
 var DATA_KEY = "quota_data_v1";
-var APP_V = "2026-12-05e";
+var PEND_KEY = "quota_pending_v1";   // 本机有改动还没推上去的标记，关掉页面也不会丢
+var APP_V = "2026-12-07a";
 
 var cfg = loadCfg();
 var state = loadLocal();
@@ -326,6 +329,11 @@ function loadLocal() {
 }
 function saveLocal() {
   try { localStorage.setItem(DATA_KEY, JSON.stringify(state)); } catch (e) {}
+  // 有没有没推上去的改动也一起记下来：断网 / 直接关页面，下次打开还能补推
+  try {
+    if (localDirty) localStorage.setItem(PEND_KEY, "1");
+    else localStorage.removeItem(PEND_KEY);
+  } catch (e) {}
 }
 
 function loadCfg() {
@@ -481,6 +489,8 @@ function render() {
 function renderStatus() {
   var dot = document.getElementById("dot");
   var txt = document.getElementById("statusText");
+  var bar = document.querySelector(".status");
+  if (bar) { if (localDirty) bar.classList.add("retry"); else bar.classList.remove("retry"); }
   if (!hasCloud()) {
     dot.className = "dot";
     txt.textContent = "本地模式 · 点「设置」接上 GitHub";
@@ -488,6 +498,11 @@ function renderStatus() {
   }
   
   if (syncing) { dot.className = "dot busy"; txt.textContent = "同步中…"; return; }
+  if (localDirty) {
+    dot.className = "dot warn";
+    txt.textContent = "有改动未同步" + (syncErr ? "：" + syncErr : "") + " · 点此重试";
+    return;
+  }
   if (syncErr) { dot.className = "dot err"; txt.textContent = "同步失败：" + syncErr; return; }
   if (!cfg.token) { dot.className = "dot"; txt.textContent = "未填 Token · 只读云端"; return; }
   dot.className = "dot ok";
@@ -772,6 +787,20 @@ var localDirty = false;  // 本机有还没推上去的改动
 var dirtySeq = 0;        // 本机操作次数，用于识别“推送途中又改了”
 var lastActionAt = 0;    // 最后一次本机操作时间
 
+// 把本机当前这份整体推上去（首次建文件、以及有待推送改动时用）
+async function pushRemote() {
+  var s = cloneState(state);
+  s.date = today();
+  s.updatedAt = Date.now();
+  s.rev = (state.rev || 0) + 1;
+  var r = await pushRemoteState(s);
+  if (!r.ok) return r;
+  state = s;
+  localDirty = false;
+  saveLocal(); render();
+  return r;
+}
+
 function sameSlots(a, b) {
   if (!a || !b || a.date !== b.date) return false;
   for (var i = 0; i < ACCOUNTS.length; i++) {
@@ -817,11 +846,12 @@ async function flush() {
         if (rTs > lTs) {
           var nq = parseInt(pulled.remote.quota[n], 10) || DEFAULT_QUOTA;
           nq = Math.min(Math.max(nq, 1), MAX_QUOTA);
-          var src = (pulled.remote.slots && pulled.remote.slots[n]) || [];
-          var arr = [];
-          for (var i = 0; i < nq; i++) arr.push(!!src[i]);
+          // 只跟着云端改“每天几次”，打卡状态一律用本机的
+          // （以前这里连远端 slots 一起搬，本机刚点的格子会被远端旧数据冲掉）
+          var mine = (out.slots[n] || []).slice(0, nq);
+          while (mine.length < nq) mine.push(false);
           out.quota[n] = nq;
-          out.slots[n] = arr;
+          out.slots[n] = mine;
           out.quotaAt[n] = rTs;
         }
       });
@@ -1006,6 +1036,18 @@ async function saveSettings() {
       if (!r.ok) throw new Error(r.reason === "noToken" ? "需要 Token 才能创建文件" : "创建失败");
       msg.textContent = "";
       hideMask("maskSettings");
+    } else if (localDirty) {
+      // 本机还有没推上去的改动：以本机为准写上去，不能用云端把它盖掉
+      var r3 = await pushRemote();
+      if (!r3.ok) throw new Error(r3.reason === "noToken" ? "需要 Token 才能写入" : "写入失败");
+      localDirty = false;
+      pendingNames = {};
+      pendingQuota = {};
+      quotaTouched = {};
+      lastSyncAt = new Date();
+      saveLocal(); render();
+      msg.textContent = "";
+      hideMask("maskSettings");
     } else {
       if (pulled.remote.date !== today()) {
         adoptState(freshState(mergeWithRemote(pulled.remote, pulled.shape)));
@@ -1069,8 +1111,25 @@ document.addEventListener("keydown", function (e) {
 });
 setInterval(function () { renderStatus(); }, 10000);
 
+// 上次没推上去的改动：这次一打开就先补推，不能被云端盖回去
+try {
+  if (localStorage.getItem(PEND_KEY) === "1") { localDirty = true; }
+} catch (e) {}
+
 // 首次进入自动同步；之后每 6 秒同步一次，回到前台立刻再同步
-if (hasCloud()) { syncOnce(); setInterval(syncOnce, 6000); }
+if (hasCloud()) {
+  if (localDirty) flush(); else syncOnce();
+  setInterval(syncOnce, 6000);
+  // 有线/无线回来、或者刚才是网络抽风：15 秒自动重试一次，直到推上去
+  setInterval(function () { if (localDirty && !syncing) flush(); }, 15000);
+  window.addEventListener("online", function () { if (localDirty) flush(); else syncOnce(); });
+}
+
+// 点状态栏那一行可以手动重试
+document.querySelector(".status").addEventListener("click", function (e) {
+  if (e.target && e.target.tagName === "BUTTON") return;
+  if (localDirty) flush();
+});
 window.addEventListener("storage", function (e) {
   if (!e || e.key !== DATA_KEY || !e.newValue) return;
   try {
