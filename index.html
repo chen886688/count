@@ -222,11 +222,11 @@ var MAX_QUOTA = 2;       // 每天次数：1 或 2
 var CFG_KEY = "quota_cfg_v1";
 var DATA_KEY = "quota_data_v1";
 var PEND_KEY = "quota_pending_v1";   // 本机有改动还没推上去的标记，关掉页面也不会丢
-var APP_V = "2026-12-07a";
+var APP_V = "2026-12-17a";
 
 var cfg = loadCfg();
 var state = loadLocal();
-setAccounts(state.accounts || DEFAULT_ACCOUNTS);
+setAccounts(accountsOf(state));
 var sha = null;
 var pendingNames = {};   // 冲突时需要保住的本机改动
 var pendingQuota = {};   // 推送途中改过的额度，推完要补回来
@@ -251,17 +251,37 @@ function setAccounts(list) {
   });
   if (!ACCOUNTS.length) DEFAULT_ACCOUNTS.forEach(function (n) { ACCOUNTS.push(n); });
 }
+// 已删除账号的墓碑：删掉的账号记一笔，任何设备再推上来都会被剔除
+function removedOf(o) {
+  var r = o && o.removed, out = {};
+  if (r && typeof r === "object") {
+    for (var k in r) {
+      var t = String(k || "").trim();
+      if (t) out[t] = +r[t] || 1;
+    }
+  }
+  return out;
+}
+function mergeRemoved(a, b) {
+  var out = {}, k;
+  for (k in (a || {})) out[k] = +a[k] || 1;
+  for (k in (b || {})) out[k] = Math.max(out[k] || 0, +b[k] || 1);
+  return out;
+}
 function accountsOf(o) {
+  var rm = removedOf(o);
+  var out = [];
   var a = o && o.accounts;
   if (a && a.length) {
-    var out = [];
     a.forEach(function (n) {
       n = String(n || "").trim();
-      if (n && out.indexOf(n) < 0) out.push(n);
+      if (n && !rm[n] && out.indexOf(n) < 0) out.push(n);
     });
-    if (out.length) return out;
   }
-  return DEFAULT_ACCOUNTS.slice();
+  if (!out.length) {
+    DEFAULT_ACCOUNTS.forEach(function (n) { if (!rm[n]) out.push(n); });
+  }
+  return out;
 }
 function quotaMapOf(o) {
   var accs = accountsOf(o);
@@ -287,14 +307,14 @@ function freshState(prev) {
   });
   var qAt = {};
   accs.forEach(function (n) { qAt[n] = (prev && prev.quotaAt && +prev.quotaAt[n]) || 0; });
-  return { date: today(), updatedAt: Date.now(), rev: 0, slots: slots, quota: q, quotaAt: qAt, accounts: accs };
+  return { date: today(), updatedAt: Date.now(), rev: 0, slots: slots, quota: q, quotaAt: qAt, accounts: accs, removed: removedOf(prev) };
 }
 function normalize(s) {
   var accs = accountsOf(s);
   var q = quotaMapOf(s);
   var qAt = {};
   accs.forEach(function (n) { qAt[n] = (s && s.quotaAt && +s.quotaAt[n]) || 0; });
-  var out = { date: (s && s.date) || today(), updatedAt: (s && s.updatedAt) || 0, rev: (s && s.rev) || 0, slots: {}, quota: q, quotaAt: qAt, accounts: accs };
+  var out = { date: (s && s.date) || today(), updatedAt: (s && s.updatedAt) || 0, rev: (s && s.rev) || 0, slots: {}, quota: q, quotaAt: qAt, accounts: accs, removed: removedOf(s) };
   accs.forEach(function (n) {
     var v = (s && s.slots && s.slots[n]) || [];
     var arr = [];
@@ -353,14 +373,23 @@ function saveCfg() {
 function hasCloud() { return !!(cfg.owner && cfg.repo); }
 
 function shapeOf(obj) {
-  return { q: !!(obj && obj.quota), a: !!(obj && obj.accounts && obj.accounts.length) };
+  return { q: !!(obj && obj.quota), a: !!(obj && obj.accounts && obj.accounts.length), r: !!(obj && obj.removed) };
 }
 function mergeWithRemote(remote, shape) {
   // 远端为准，但远端没带的字段（老格式数据）沿用本机，避免额度/账号被冲掉
   var base = normalize(remote);
   var hasAcc = !!(shape && shape.a);
   var hasQ = !!(shape && shape.q);
-  var accs = hasAcc ? base.accounts.slice() : ACCOUNTS.slice();
+  // 账号取两边并集（另一台设备新加的不丢），再统一按墓碑剔除（删掉的不会回来）
+  var rm = mergeRemoved(removedOf(state), removedOf(remote));
+  var accs = [];
+  (hasAcc ? base.accounts : ACCOUNTS).forEach(function (n) {
+    if (!rm[n] && accs.indexOf(n) < 0) accs.push(n);
+  });
+  ACCOUNTS.forEach(function (n) {
+    if (!rm[n] && accs.indexOf(n) < 0) accs.push(n);
+  });
+  if (!accs.length) DEFAULT_ACCOUNTS.forEach(function (n) { if (!rm[n]) accs.push(n); });
   var localQ = quotaMapOf(state);
   var localAt = (state && state.quotaAt) || {};
   var remoteAt = (remote && remote.quotaAt) || {};
@@ -379,11 +408,11 @@ function mergeWithRemote(remote, shape) {
     q[n] = len;
     slots[n] = arr;
   });
-  return { date: base.date, updatedAt: base.updatedAt, rev: base.rev, slots: slots, quota: q, quotaAt: qAt, accounts: accs };
+  return { date: base.date, updatedAt: base.updatedAt, rev: base.rev, slots: slots, quota: q, quotaAt: qAt, accounts: accs, removed: rm };
 }
 function adoptState(s) {
   state = s;
-  setAccounts(s.accounts || DEFAULT_ACCOUNTS);
+  setAccounts(accountsOf(s));
   buildRows();
   render();
 }
@@ -613,6 +642,7 @@ function doRename(oldName, val, inp) {
   if (nn === oldName) return;
   if (ACCOUNTS.indexOf(nn) >= 0) { accMsg("已有同名账号：" + nn); inp.value = oldName; return; }
   var idx = ACCOUNTS.indexOf(oldName);
+  if (!state.accounts) state.accounts = ACCOUNTS.slice();
   state.slots[nn] = (state.slots[oldName] || []).slice();
   delete state.slots[oldName];
   if (!state.quota) state.quota = quotaMapOf(state);
@@ -637,6 +667,7 @@ function doAdd() {
   state.accounts = (state.accounts || ACCOUNTS.slice());
   state.accounts.push(nn);
   state.slots[nn] = arr;
+  if (state.removed) delete state.removed[nn];   // 主动加回来，撤销墓碑
   if (!state.quota) state.quota = quotaMapOf(state);
   state.quota[nn] = DEFAULT_QUOTA;
   setAccounts(state.accounts);
@@ -652,6 +683,10 @@ function doRemove(n) {
   state.accounts = (state.accounts || ACCOUNTS.slice()).filter(function (x) { return x !== n; });
   delete state.slots[n];
   if (state.quota) delete state.quota[n];
+  if (state.quotaAt) delete state.quotaAt[n];
+  // 记墓碑（随数据一起同步），别的设备/旧页面再推上来也不会把它带回来
+  if (!state.removed) state.removed = {};
+  state.removed[n] = Date.now();
   setAccounts(state.accounts);
   pendingNames = {};
   touch();
@@ -815,7 +850,7 @@ function sameSlots(a, b) {
 }
 
 function cloneState(s) {
-  var o = { date: s.date, updatedAt: s.updatedAt, rev: s.rev || 0, slots: {}, quota: quotaMapOf(s), quotaAt: {}, accounts: (s.accounts || ACCOUNTS).slice() };
+  var o = { date: s.date, updatedAt: s.updatedAt, rev: s.rev || 0, slots: {}, quota: quotaMapOf(s), quotaAt: {}, accounts: accountsOf(s), removed: removedOf(s) };
   ACCOUNTS.forEach(function (n) { o.quotaAt[n] = (s.quotaAt && +s.quotaAt[n]) || 0; });
   ACCOUNTS.forEach(function (n) { o.slots[n] = (s.slots[n] || []).slice(0, o.quota[n]); });
   return o;
@@ -931,6 +966,12 @@ async function syncOnce() {
     var pulled = await pullRemote();
     sha = pulled.sha;
     if (dirtySeq !== seq0) return;   // 拉取途中用户又改了，这次不采用
+    // 云端（哪怕是昨天的旧数据）里还留着本机已删除的账号：立刻清洗掉，防止任何端把它带回来
+    var rmNow = removedOf(state);
+    var ra0 = (pulled.remote && pulled.remote.accounts) || [];
+    for (var rj = 0; rj < ra0.length; rj++) {
+      if (rmNow[String(ra0[rj] || "").trim()]) { localDirty = true; schedulePush(); break; }
+    }
     var r = pulled.remote && pulled.remote.date === today() ? pulled.remote : null;
     if (r && (r.rev || 0) > (state.rev || 0)) {
       var oldShape = !pulled.shape || !pulled.shape.q || !pulled.shape.a;
@@ -942,9 +983,16 @@ async function syncOnce() {
           if (merged.quota[qn2] !== (parseInt(pulled.remote.quota[qn2], 10) || DEFAULT_QUOTA)) { quotaDiff = true; break; }
         }
       }
+      var accDiff = false;
+      var rmLocal = removedOf(state);
+      var ra = (pulled.remote && pulled.remote.accounts) || [];
+      for (var ai = 0; ai < ra.length; ai++) {
+        if (rmLocal[String(ra[ai] || "").trim()]) { accDiff = true; break; }
+      }
+      if (!accDiff && ra.length && merged.accounts.length !== ra.length) accDiff = true;
       adoptState(merged);
       saveLocal();
-      if (oldShape || quotaDiff) { localDirty = true; schedulePush(); }
+      if (oldShape || quotaDiff || accDiff) { localDirty = true; schedulePush(); }
     }
     syncErr = null; lastSyncAt = new Date();
   } catch (e) {
@@ -989,6 +1037,8 @@ function tick() {
 
   if (state.date !== today()) {
     state = freshState(state);
+    localDirty = true;
+    ACCOUNTS.forEach(function (n) { pendingNames[n] = (state.slots[n] || []).slice(); });
     saveLocal(); render();
     schedulePush();
   }
